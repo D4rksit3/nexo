@@ -1,14 +1,25 @@
 #!/bin/sh
-# Construye dist/nexo_<versión>_all.deb
+# Construye dist/nexo_<versión>_<arquitectura>.deb
+# Trae el RDP nativo (aardwolf) en /usr/share/nexo/vendor, compilado para el python3 de esta
+# máquina: el paquete queda atado a la arquitectura y a esa versión de Python.
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VER="$(python3 -c "import sys; sys.path.insert(0,'$ROOT'); import nexo; print(nexo.__version__)")"
 B="$(mktemp -d)"; trap 'rm -rf "$B"' EXIT
-P="$B/nexo_${VER}_all"
+ARCH="$(dpkg --print-architecture)"
+PYV="$(python3 -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')"
+PYN="$(python3 -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]+1}")')"
+P="$B/nexo_${VER}_${ARCH}"
 
 mkdir -p "$P/DEBIAN" "$P/usr/bin" "$P/usr/share/nexo" "$P/usr/share/applications" \
          "$P/usr/share/icons/hicolor/scalable/apps" "$P/usr/share/doc/nexo"
 cp -r "$ROOT/nexo" "$P/usr/share/nexo/"
+python3 -m pip install --quiet --no-cache-dir --no-compile --break-system-packages \
+    --target "$P/usr/share/nexo/vendor" aardwolf==0.2.17
+rm -rf "$P/usr/share/nexo/vendor/bin"
+# cffi y cryptography ya vienen del sistema (paramiko): dos copias mezcladas de cffi
+# rompen la importación («Version mismatch»), así que se usan solo las del sistema.
+rm -rf "$P/usr/share/nexo/vendor"/cffi* "$P/usr/share/nexo/vendor"/_cffi_backend* "$P/usr/share/nexo/vendor"/cryptography*
 find "$P/usr/share/nexo" -name __pycache__ -prune -exec rm -rf {} +
 
 cat > "$P/usr/bin/nexo" <<'EOS'
@@ -44,10 +55,10 @@ Package: nexo
 Version: $VER
 Section: net
 Priority: optional
-Architecture: all
+Architecture: $ARCH
 Installed-Size: $SIZE
-Depends: python3 (>= 3.10), fonts-inter-variable | fonts-inter, fonts-jetbrains-mono, python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-vte-2.91, python3-paramiko (>= 2.9), python3-cryptography, openssh-client
-Recommends: sshpass, freerdp3-x11, gir1.2-gtksource-4, python3-psycopg2, python3-pymysql, python3-pymssql, python3-pymongo, python3-redis
+Depends: python3 (>= $PYV), python3 (<< $PYN), fonts-inter-variable | fonts-inter, fonts-jetbrains-mono, python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-vte-2.91, python3-paramiko (>= 2.9), python3-cryptography, openssh-client
+Recommends: sshpass, gir1.2-gtksource-4, python3-psycopg2, python3-pymysql, python3-pymssql, python3-pymongo, python3-redis
 Conflicts: enlace
 Replaces: enlace
 Provides: enlace
@@ -67,5 +78,5 @@ cp "$P/DEBIAN/postinst" "$P/DEBIAN/postrm"
 chmod 755 "$P/DEBIAN/postinst" "$P/DEBIAN/postrm"
 
 mkdir -p "$ROOT/dist"
-dpkg-deb --root-owner-group --build "$P" "$ROOT/dist/nexo_${VER}_all.deb" >/dev/null
-echo "$ROOT/dist/nexo_${VER}_all.deb"
+dpkg-deb --root-owner-group --build "$P" "$ROOT/dist/nexo_${VER}_${ARCH}.deb" >/dev/null
+echo "$ROOT/dist/nexo_${VER}_${ARCH}.deb"

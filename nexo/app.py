@@ -1,4 +1,5 @@
 """Ventana principal de Nexo."""
+import copy
 import json
 import time
 import math
@@ -395,7 +396,8 @@ class Window(Gtk.ApplicationWindow):
 
     def _build_main(self):
         outer = Gtk.Box()
-        outer.pack_start(self._build_rail(), False, False, 0)
+        self.rail = self._build_rail()
+        outer.pack_start(self.rail, False, False, 0)
         paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         outer.pack_start(paned, True, True, 0)
         side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -1062,6 +1064,20 @@ class Window(Gtk.ApplicationWindow):
         payload = bytes(raw).decode() if raw else ""
         GLib.idle_add(lambda: (self.app.drop_on_tab(info, payload, page), False)[1])
         Gtk.drag_finish(ctx, True, False, time)
+
+    def set_immersive(self, on):
+        """Pantalla completa de un escritorio remoto: sin riel, panel, pestañas ni barra."""
+        if on:
+            self._imm_side = self.side.get_visible()
+            self.rail.hide()
+            self.side.hide()
+            self.hb.hide()
+            self.nb.set_show_tabs(False)
+        else:
+            self.hb.show()
+            self.rail.show()
+            self.side.set_visible(getattr(self, "_imm_side", self.b_side.get_active()))
+            self.nb.set_show_tabs(True)
 
     def add_tab(self, page, text, icon):
         lab = self._tab_label(page, text, icon)
@@ -2043,24 +2059,81 @@ class NexoApp(Gtk.Application):
         tab = SftpTab(self, host)
         self.win.add_tab(tab, f"{host['name']} · SFTP", I.ui_name("sftp"))
 
-    def open_rdp(self, host):
+    def open_rdp(self, host, creds=None, problem=""):
+        host = copy.deepcopy(host)
+        if creds is None and not host.get("password"):
+            # Sin contraseña guardada FreeRDP mandaría una vacía y el servidor la rechaza.
+            creds = D.rdp_credentials_dialog(self.win, host, problem)
+            if creds is None:
+                return
+        if creds:
+            host["user"] = creds["user"]
+            host["password"] = creds["password"]
+            host.setdefault("rdp", {})["domain"] = creds["domain"]
+
+        from .rdpview import RdpTab, native_enabled
+        if native_enabled():
+            tab = RdpTab(self, host, creds if creds and creds.get("save") else None)
+            self.win.add_tab(tab, host["name"], I.icon_name(I.host_icon(host)))
+            return
+
         def on_exit(sess, err):
             GLib.idle_add(self._rdp_done, sess, err)
 
         sess = conn.RdpSession(self.builder, host, on_exit)
+        sess.pending_creds = creds if creds and creds.get("save") else None
         try:
             sess.start()
         except conn.ConnError as e:
             D.msg(self.win, "No se pudo abrir RDP", str(e))
             return
         self.rdp_sessions.append(sess)
+        if sess.pending_creds:
+            # Se guardan solo si el servidor las acepta: si a los 15 s sigue conectado, entró.
+            GLib.timeout_add_seconds(15, self._rdp_save_if_alive, sess)
         self.toast(f"Abriendo escritorio remoto de {host['name']}…")
+
+    def _rdp_save_if_alive(self, sess):
+        if sess.pending_creds and sess.error_kind is None and sess.proc and sess.proc.poll() is None:
+            self._save_rdp_creds(sess)
+        return False
+
+    def _save_rdp_creds(self, sess):
+        creds, sess.pending_creds = sess.pending_creds, None
+        self.save_rdp_creds(sess.host["id"], creds)
+
+    def save_rdp_creds(self, host_id, creds):
+        """Guarda en la bóveda las credenciales RDP que el servidor ya aceptó."""
+        if not creds or not self.vault.unlocked:
+            return
+        h = self.vault.host(host_id)
+        if h is None or h.get("org"):
+            return
+        h["user"], h["password"], h["auth"] = creds["user"], creds["password"], "password"
+        h.setdefault("rdp", {})["domain"] = creds["domain"]
+        try:
+            self.vault.save()
+            self.win.reload_hosts()
+            self.toast(f"Credenciales de {h['name']} guardadas en la bóveda")
+        except Exception as e:  # noqa: BLE001
+            self.toast(f"No se pudo guardar en la bóveda: {e}")
 
     def _rdp_done(self, sess, err):
         if sess in self.rdp_sessions:
             self.rdp_sessions.remove(sess)
-        if err:
-            D.msg(self.win, f"RDP {sess.host['name']}: la conexión falló", err)
+        if sess.pending_creds and sess.error_kind is None:
+            self._save_rdp_creds(sess)
+        if not err:
+            return False
+        name = sess.host["name"]
+        if sess.error_kind == "auth":
+            if D.rdp_error_dialog(self.win, f"RDP {name}: no se pudo iniciar sesión", err,
+                                  sess.error_detail, retry=True):
+                creds = D.rdp_credentials_dialog(self.win, sess.host, err)
+                if creds:
+                    self.open_rdp(sess.host, creds)
+        else:
+            D.rdp_error_dialog(self.win, f"RDP {name}: la conexión falló", err, sess.error_detail)
         return False
 
     def close_tab(self, page):

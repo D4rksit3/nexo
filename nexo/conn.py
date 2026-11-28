@@ -339,6 +339,83 @@ def rdp_binary():
     return None
 
 
+# Códigos de FreeRDP → (tipo, explicación). "auth" permite reintentar con otras credenciales.
+RDP_ERRORS = [
+    ("ERRCONNECT_LOGON_FAILURE", "auth",
+     "Usuario, contraseña o dominio incorrectos. Si es una cuenta de Active Directory, "
+     "revisa que el dominio esté completo (ej. EMPRESA) o escribe el usuario como "
+     "usuario@dominio.local."),
+    ("ERRCONNECT_NO_OR_MISSING_CREDENTIALS", "auth", "Faltan el usuario o la contraseña."),
+    ("ERRCONNECT_PASSWORD_MUST_CHANGE", "auth",
+     "Windows exige cambiar la contraseña antes de entrar. Cámbiala desde otro equipo "
+     "o con Ctrl+Alt+Supr y vuelve a intentar."),
+    ("ERRCONNECT_PASSWORD_CERTAINLY_EXPIRED", "auth", "La contraseña de esta cuenta venció."),
+    ("ERRCONNECT_PASSWORD_EXPIRED", "auth", "La contraseña de esta cuenta venció."),
+    ("ERRCONNECT_ACCOUNT_LOCKED_OUT", "fatal",
+     "La cuenta está bloqueada por demasiados intentos fallidos. Pide que la desbloqueen "
+     "o espera a que se libere."),
+    ("ERRCONNECT_ACCOUNT_DISABLED", "fatal", "La cuenta está deshabilitada en el servidor."),
+    ("ERRCONNECT_ACCOUNT_EXPIRED", "fatal", "La cuenta expiró en el servidor."),
+    ("ERRCONNECT_ACCOUNT_RESTRICTION", "fatal",
+     "Una restricción de la cuenta impide entrar (horario, equipos permitidos o contraseña vacía)."),
+    ("ERRCONNECT_LOGON_TYPE_NOT_GRANTED", "fatal",
+     "La cuenta no tiene permiso de escritorio remoto en este servidor (grupo «Usuarios de "
+     "escritorio remoto»)."),
+    ("ERRCONNECT_DNS_NAME_NOT_FOUND", "fatal", "No se encontró el nombre del servidor (DNS)."),
+    ("ERRCONNECT_DNS_ERROR", "fatal", "No se encontró el nombre del servidor (DNS)."),
+    ("ERRCONNECT_CONNECT_TRANSPORT_FAILED", "fatal",
+     "No se pudo llegar al servidor. Revisa la VPN, la IP y que el puerto RDP esté abierto."),
+    ("ERRCONNECT_CONNECT_FAILED", "fatal",
+     "No se pudo llegar al servidor. Revisa la VPN, la IP y que el puerto RDP esté abierto."),
+    ("ERRCONNECT_TLS_CONNECT_FAILED", "fatal", "Falló la conexión segura (TLS) con el servidor."),
+    ("ERRCONNECT_SECURITY_NEGO_CONNECT_FAILED", "fatal",
+     "El servidor no aceptó ningún método de seguridad que ofrece el cliente."),
+]
+
+
+def rdp_explain(out):
+    """Busca en la salida de FreeRDP un código conocido. Devuelve (tipo, texto, código) o None."""
+    for code, kind, text in RDP_ERRORS:
+        if code in out:
+            return kind, text, code
+    low = out.lower()
+    if "certificate" in low and ("changed" in low or "mismatch" in low):
+        return ("fatal", "El certificado del servidor cambió desde la última conexión. "
+                "Confírmalo con quien administra el servidor antes de seguir.", "certificado distinto")
+    return None
+
+
+def rdp_env():
+    """Entorno para FreeRDP.
+
+    Con dominio, FreeRDP 3 prueba Kerberos antes que NTLM; sin un krb5.conf con realm busca el
+    KDC por DNS y pierde ~10 s por intento (la conexión parece colgada). Si este equipo no tiene
+    Kerberos configurado, se le da uno mínimo sin búsquedas DNS: falla al instante y sigue con NTLM.
+    """
+    env = dict(os.environ)
+    if env.get("KRB5_CONFIG"):
+        return env
+    try:
+        with open("/etc/krb5.conf", encoding="utf-8", errors="replace") as f:
+            if "default_realm" in f.read():
+                return env
+    except OSError:
+        pass
+    base = os.environ.get("SNAP_USER_COMMON") or os.path.join(
+        os.environ.get("XDG_CACHE_HOME") or os.path.join(REAL_HOME, ".cache"), "nexo")
+    path = os.path.join(base, "krb5-sin-dns.conf")
+    try:
+        os.makedirs(base, exist_ok=True)
+        if not os.path.exists(path):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("# Nexo: Kerberos sin búsquedas DNS para que RDP use NTLM sin esperar.\n"
+                        "[libdefaults]\n dns_lookup_kdc = false\n dns_lookup_realm = false\n")
+        env["KRB5_CONFIG"] = path
+    except OSError:
+        pass
+    return env
+
+
 class RdpSession:
     def __init__(self, builder, host, on_exit):
         self.builder = builder
@@ -346,6 +423,8 @@ class RdpSession:
         self.on_exit = on_exit
         self.tunnel = None
         self.proc = None
+        self.error_kind = None   # "auth", "fatal" o None
+        self.error_detail = ""   # líneas crudas de FreeRDP o el código reconocido
 
     def start(self):
         binary = rdp_binary()
@@ -395,7 +474,7 @@ class RdpSession:
                 # Los argumentos (incluida la contraseña) van por stdin: no quedan en `ps`.
                 self.proc = subprocess.Popen(
                     [binary, "/args-from:stdin"], stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, env=rdp_env(),
                     preexec_fn=K.die_with_parent,  # este hilo espera a xfreerdp hasta que termina
                 )
                 self.proc.stdin.write(("\n".join(args) + "\n").encode())
@@ -403,7 +482,7 @@ class RdpSession:
             else:
                 self.proc = subprocess.Popen(
                     [binary] + args, stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, env=rdp_env(),
                     preexec_fn=K.die_with_parent,
                 )
             started = time.time()
@@ -411,10 +490,16 @@ class RdpSession:
             code = self.proc.wait()
             err = ""
             if code != 0 and time.time() - started < 20:
-                lines = [l for l in out.splitlines() if "ERROR" in l or "error" in l.lower()]
-                err = "\n".join((lines or out.splitlines())[-4:]) or f"FreeRDP terminó con código {code}"
+                known = rdp_explain(out)
+                if known:
+                    self.error_kind, err, self.error_detail = known
+                else:
+                    lines = [l for l in out.splitlines() if "ERROR" in l or "error" in l.lower()]
+                    err = "\n".join((lines or out.splitlines())[-4:]) or f"FreeRDP terminó con código {code}"
+                    self.error_kind = "fatal"
             self.on_exit(self, err)
         except Exception as e:  # noqa: BLE001
+            self.error_kind = "fatal"
             self.on_exit(self, str(e))
         finally:
             if self.tunnel:

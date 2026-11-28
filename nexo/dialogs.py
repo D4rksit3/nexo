@@ -57,6 +57,74 @@ def ask_text(parent, title, label, text="", secret=False, ok="Aceptar"):
     return val if r == Gtk.ResponseType.OK else None
 
 
+def rdp_credentials_dialog(parent, host, problem=""):
+    """Pide usuario, dominio y contraseña para un RDP.
+
+    Devuelve dict(user, domain, password, save) o None si se cancela. `problem` es el aviso
+    que se muestra arriba (por ejemplo, tras un inicio de sesión rechazado).
+    """
+    o = host.get("rdp") or {}
+    d = Gtk.Dialog(title=f"Iniciar sesión en {host['name']}", transient_for=parent, modal=True)
+    d.add_buttons("Cancelar", Gtk.ResponseType.CANCEL, "Conectar", Gtk.ResponseType.OK)
+    d.set_default_response(Gtk.ResponseType.OK)
+    box = d.get_content_area()
+    box.set_border_width(14)
+    box.set_spacing(10)
+    if problem:
+        warn = Gtk.Label(label=problem, xalign=0, wrap=True)
+        warn.get_style_context().add_class("nx-warn")
+        box.add(warn)
+    box.add(Gtk.Label(label=f"Escritorio remoto de {host.get('host')}. Para cuentas de Active "
+                            "Directory completa el dominio (ej. EMPRESA) o escribe el usuario "
+                            "como usuario@dominio.local.", xalign=0, wrap=True, max_width_chars=52))
+    g = Gtk.Grid(column_spacing=10, row_spacing=8)
+    e_user = Gtk.Entry(text=host.get("user") or "", activates_default=True)
+    e_dom = Gtk.Entry(text=o.get("domain") or "", activates_default=True,
+                      placeholder_text="opcional, ej. EMPRESA")
+    e_pass = secret_entry("")
+    e_pass.set_activates_default(True)
+    for i, (lbl, w) in enumerate((("Usuario", e_user), ("Dominio", e_dom), ("Contraseña", e_pass))):
+        g.attach(Gtk.Label(label=lbl, xalign=1), 0, i, 1, 1)
+        w.set_hexpand(True)
+        g.attach(w, 1, i, 1, 1)
+    box.add(g)
+    can_save = not host.get("org")
+    chk = Gtk.CheckButton(label="Guardar en la bóveda", active=False)
+    if can_save:
+        box.add(chk)
+    d.show_all()
+    (e_pass if e_user.get_text() else e_user).grab_focus()
+    while True:
+        r = d.run()
+        if r != Gtk.ResponseType.OK:
+            d.destroy()
+            return None
+        if e_user.get_text().strip() and e_pass.get_text():
+            break
+        (e_user if not e_user.get_text().strip() else e_pass).grab_focus()
+    vals = {"user": e_user.get_text().strip(), "domain": e_dom.get_text().strip(),
+            "password": e_pass.get_text(), "save": can_save and chk.get_active()}
+    d.destroy()
+    return vals
+
+
+def rdp_error_dialog(parent, title, text, detail="", retry=False):
+    """Error de RDP en palabras claras; con retry=True ofrece «Cambiar credenciales».
+
+    Devuelve True si el usuario eligió reintentar.
+    """
+    d = Gtk.MessageDialog(transient_for=parent, modal=True, message_type=Gtk.MessageType.ERROR,
+                          buttons=Gtk.ButtonsType.NONE, text=title)
+    d.format_secondary_text(text + (f"\n\nDetalle técnico: {detail}" if detail else ""))
+    d.add_button("Cerrar", Gtk.ResponseType.CLOSE)
+    if retry:
+        d.add_button("Cambiar credenciales", Gtk.ResponseType.OK)
+        d.set_default_response(Gtk.ResponseType.OK)
+    r = d.run()
+    d.destroy()
+    return retry and r == Gtk.ResponseType.OK
+
+
 def secret_entry(text=""):
     e = Gtk.Entry(text=text, visibility=False)
     e.set_icon_from_icon_name(Gtk.EntryIconPosition.SECONDARY, "view-reveal-symbolic")

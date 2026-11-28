@@ -370,4 +370,8 @@ paned > separator { min-width: 1px; min-height: 1px; background-color: @line; }
 paned.nx-files-split > separator { min-width: 3px; background-color: @border2; }
 paned.nx-files-split > separator:hover { background-color: alpha(@acc, 0.6); }
 paned > separator:hover { background-color: alpha(@acc, 0.45); }
+/* RDP nativo */
+.nx-rdp-status { background-color: alpha(@head, 0.94); border: 1px solid @line; padding: 22px 28px; }
+.nx-rdp-title { font-size: 15px; font-weight: 600; }
+.nx-rdp-title.nx-rdp-error { color: #ef6b73; }
 """

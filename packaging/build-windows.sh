@@ -7,11 +7,17 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VER="$(python3 -c "import sys; sys.path.insert(0,'$ROOT'); import nexo; print(nexo.__version__)")"
 W="$ROOT/packaging/windows"
-DEB="$ROOT/dist/nexo_${VER}_all.deb"
-[ -f "$DEB" ] || sh "$ROOT/packaging/build-deb.sh" >/dev/null
-
 B="$(mktemp -d)"; trap 'rm -rf "$B"' EXIT
-cp "$DEB" "$B/nexo.deb"
+# El .deb trae el RDP nativo compilado para su Python: se arma dentro de Ubuntu 24.04, la misma
+# base de la distro WSL «Nexo», para que coincida con su Python 3.12.
+docker run --rm -v "$ROOT:/src:ro" -v "$B:/out" ubuntu:24.04 sh -euc '
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq >/dev/null
+    apt-get install -y -qq python3 python3-pip python3-dev gcc dpkg-dev >/dev/null
+    cp -r /src /tmp/s && rm -rf /tmp/s/dist
+    deb="$(sh /tmp/s/packaging/build-deb.sh)"
+    cp "$deb" /out/nexo.deb
+' || { echo "No se pudo construir el .deb para WSL" >&2; exit 1; }
 cp "$W/setup-wsl.ps1" "$W/uninstall-wsl.ps1" "$W/provision.sh" "$W/launcher.vbs" \
    "$W/nexo.ico" "$W/nexo.iss" "$W/Instalar-Nexo.cmd" "$W/Desinstalar-Nexo.cmd" "$B/"
 cp "$ROOT/LICENSE" "$B/LICENSE.txt"

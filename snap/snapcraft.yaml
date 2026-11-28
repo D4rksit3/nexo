@@ -8,7 +8,7 @@ description: |
 
   - Terminales SSH en pestañas y paneles divididos (arrastra una pestaña al costado)
   - SFTP con edición remota: guardas y el archivo se sube solo
-  - Escritorio remoto (RDP), túneles de puertos y saltos por bastión
+  - Escritorio remoto (RDP) dentro de la app, túneles de puertos y saltos por bastión
   - Bases de datos: PostgreSQL, MySQL/MariaDB, SQL Server, MongoDB y Redis,
     con modo solo lectura y túnel SSH automático
   - Bóveda local cifrada (AES-256-GCM + scrypt) con autobloqueo
@@ -71,7 +71,6 @@ parts:
       - python3-cryptography
       - openssh-client
       - sshpass
-      - freerdp3-x11
       - python3-psycopg2
       - python3-pymysql
       - python3-pymssql
@@ -82,3 +81,20 @@ parts:
     stage:
       - -usr/share/doc/*/changelog*
       - -usr/share/man
+
+  # RDP nativo (escritorio dentro de la pestaña, sin xfreerdp): aardwolf no está en Ubuntu,
+  # se instala con pip en usr/share/nexo/vendor (rdpnative.py lo agrega a sys.path).
+  rdp-native:
+    plugin: nil
+    build-packages:
+      - python3-pip
+      - python3-dev
+      - gcc
+    override-build: |
+      python3 -m pip install --no-cache-dir --no-compile --target "$CRAFT_PART_INSTALL/usr/share/nexo/vendor" \
+        aardwolf==0.2.17
+      rm -rf "$CRAFT_PART_INSTALL/usr/share/nexo/vendor/bin"
+      # cffi y cryptography ya vienen del sistema (paramiko): dos copias mezcladas de cffi
+      # rompen la importación («Version mismatch»), así que se usan solo las del sistema.
+      rm -rf "$CRAFT_PART_INSTALL/usr/share/nexo/vendor"/cffi* "$CRAFT_PART_INSTALL/usr/share/nexo/vendor"/_cffi_backend* "$CRAFT_PART_INSTALL/usr/share/nexo/vendor"/cryptography*
+      find "$CRAFT_PART_INSTALL/usr/share/nexo/vendor" -name __pycache__ -prune -exec rm -rf {} +

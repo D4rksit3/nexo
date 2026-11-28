@@ -66,7 +66,7 @@ Nexo tiene dos piezas que puedes usar juntas o por separado:
   lado a otro, o usa **Subir →** / **← Bajar**; pregunta antes de reemplazar y se puede cancelar. Los
   archivos remotos se editan con tu editor y se suben solos al guardar.
 - 🔀 **Túneles** locales, remotos y SOCKS; **saltos** por bastión con llave o contraseña.
-- 🪟 **RDP** con FreeRDP.
+- 🪟 **RDP** dentro de la app, en una pestaña: sin programas externos (motor [aardwolf](https://github.com/skelsec/aardwolf), MIT). NLA, portapapeles de texto, pantalla completa y Ctrl+Alt+Supr.
 - 🗄️ **Bases de datos**: PostgreSQL, MySQL/MariaDB, SQL Server, MongoDB y Redis, con árbol de objetos,
   editor con resaltado, resultados en tabla, exportación a CSV, modo **solo lectura** y **túnel SSH
   automático**.
@@ -114,11 +114,11 @@ Nexo tiene dos piezas que puedes usar juntas o por separado:
 
 **Opción A: paquete listo (recomendado)**
 
-1. Entra a **[Releases](https://github.com/D4rksit3/nexo/releases/latest)** y descarga `nexo_<versión>_all.deb`.
+1. Entra a **[Releases](https://github.com/D4rksit3/nexo/releases/latest)** y descarga `nexo_<versión>_amd64.deb`.
 2. Instálalo (apt baja solo las dependencias):
 
    ```bash
-   sudo apt install ./nexo_*_all.deb
+   sudo apt install ./nexo_*_amd64.deb
    ```
 
 **Opción B: generar el paquete desde el código**
@@ -126,8 +126,8 @@ Nexo tiene dos piezas que puedes usar juntas o por separado:
 ```bash
 git clone https://github.com/D4rksit3/nexo.git
 cd nexo
-./packaging/build-deb.sh            # crea dist/nexo_<versión>_all.deb
-sudo apt install ./dist/nexo_*_all.deb
+./packaging/build-deb.sh            # crea dist/nexo_<versión>_<arquitectura>.deb (descarga aardwolf con pip)
+sudo apt install ./dist/nexo_*_amd64.deb
 ```
 
 **Opción B2: Snap (App Center de Ubuntu)**
@@ -141,7 +141,7 @@ sudo snap install nexo
 ```
 
 También aparece buscando «Nexo» en el **App Center**. El snap trae todo dentro: ssh, sshpass,
-FreeRDP, los controladores de bases de datos y las fuentes. Se actualiza solo. Diferencias con el `.deb`:
+el motor RDP, los controladores de bases de datos y las fuentes. Se actualiza solo. Diferencias con el `.deb`:
 
 - Corre aislado: no ve tus carpetas ocultas. «Importar `~/.ssh/config`» y «Importar llave» abren el
   selector de archivos para que elijas el archivo (pulsa `Ctrl+H` para ver las carpetas ocultas).
@@ -179,8 +179,8 @@ El instalador lo prepara todo:
 
 Para generar los paquetes de Windows desde Linux: `./packaging/build-windows.sh` (necesita Docker).
 
-En Linux, recomendado para todas las funciones: `sudo apt install sshpass freerdp3-x11`. `sshpass` sirve para
-contraseñas y organizaciones; `freerdp3-x11`, para RDP.
+En Linux, recomendado para todas las funciones: `sudo apt install sshpass`. Sirve para
+contraseñas y organizaciones. El RDP ya viene dentro de Nexo.
 
 ### Paso 2 — Abrir Nexo y crear tu bóveda
 

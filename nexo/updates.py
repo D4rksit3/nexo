@@ -143,7 +143,7 @@ def instructions(info):
         exe = assets.get(f"NexoSetup-{v}.exe")
         return ("Descarga el instalador de esta versión y ejecútalo. Tu bóveda se conserva.",
                 None, exe or info["url"])
-    deb_name = f"nexo_{v}_all.deb"
+    deb_name = deb_asset(v, assets)
     deb = assets.get(deb_name)
     if kind in ("deb", "source") and deb:
         flag = " --allow-downgrades" if older else ""
@@ -153,10 +153,21 @@ def instructions(info):
     return ("Descarga esta versión desde su página en GitHub.", None, info["url"])
 
 
+def deb_asset(v, assets):
+    """Nombre del .deb de esa versión: desde la 2.7.0 va por arquitectura (trae el RDP nativo
+    compilado); las anteriores eran «_all»."""
+    import platform
+    arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine(), platform.machine())
+    for name in (f"nexo_{v}_{arch}.deb", f"nexo_{v}_all.deb"):
+        if name in assets:
+            return name
+    return f"nexo_{v}_{arch}.deb"
+
+
 def downloads(info):
     """[(etiqueta, url)] de los archivos que sirven en este equipo, para descarga directa."""
     v, assets = info["version"], info.get("assets", {})
     kind = install_kind()
     want = [(f"NexoSetup-{v}.exe", "Instalador .exe"), (f"nexo-windows-{v}.zip", ".zip")] if kind == "windows" \
-        else [(f"nexo_{v}_all.deb", "Paquete .deb")]
+        else [(deb_asset(v, assets), "Paquete .deb")]
     return [(lbl, assets[name]) for name, lbl in want if name in assets]
