@@ -1,0 +1,6 @@
+# Contexto mínimo: el repo tiene snaps y paquetes de varios GB
+*
+!server/requirements.txt
+!server/nexo_server/**
+!nexo/importers.py
+**/__pycache__

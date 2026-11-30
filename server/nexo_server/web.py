@@ -1,14 +1,16 @@
 """Panel web de administración y API para la app Nexo."""
 import html
 import os
+import re
 import secrets
 import string
+import tempfile
 import time
 
 import segno
 from aiohttp import web
 
-from . import gateway
+from . import API_VERSION, MIN_CLIENT, gateway
 from .store import hash_password, new_totp_secret, password_policy, totp_match, totp_uri
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -16,6 +18,25 @@ COOKIE = "nexo_s"
 ICONS = ["", "linux", "ubuntu", "windows", "server", "db", "web", "docker", "cloud", "firewall", "router",
          "vpn", "camera", "backup", "ai", "mail", "monitor", "prod", "test"]
 WEB_FAILS = {}
+
+# Dónde se descarga la app Nexo: sin ella los usuarios no pueden entrar con un clic.
+DOWNLOADS = {
+    "linux_store": "https://snapcraft.io/nexo",
+    "linux_cmd": "sudo snap install nexo",
+    "windows_store": "https://apps.microsoft.com/detail/9pdvlkh7q281?mode=direct",
+    "releases": "https://github.com/D4rksit3/nexo/releases/latest",
+}
+
+
+def to_int(v, default=0):
+    try:
+        return int(str(v).strip())
+    except (TypeError, ValueError):
+        return default
+
+
+def ver_tuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", v or "")[:3]) or (0,)
 
 
 def e(x):
@@ -98,6 +119,12 @@ td.actions{white-space:nowrap;text-align:right}td.actions>*{margin-left:6px;vert
 .login button{width:100%;margin-top:18px;padding:10px}
 .qr{background:#fff;border-radius:10px;padding:10px;display:inline-block}
 .muted{color:var(--dim)}code{background:#1a1e25;padding:1px 6px;border-radius:5px}
+ol.steps{padding-left:20px;margin:0 0 16px}ol.steps li{margin:6px 0}
+.cards.dl{grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}.cards.dl b{font-size:16px;margin-bottom:6px}
+.cards.dl .card.mine{border-color:var(--acc)}.cards.dl p{margin:8px 0}
+.cmd{background:#0b0c0f;border:1px solid var(--line);border-radius:6px;padding:6px 9px;margin:4px 0 8px;user-select:all}
+a.primary-link{background:var(--acc);border-color:var(--acc);color:#06140c;font-weight:600}
+.login h2{font-size:15px;margin:22px 0 8px}
 """
 
 
@@ -142,22 +169,31 @@ def redirect(path, ok=None, err=None):
 
 
 def client_ip(req):
+    """Con NEXO_TRUST_PROXY se toma la ÚLTIMA dirección de X-Forwarded-For: la agrega el proxy y el
+    cliente no la puede falsificar (las primeras sí, y servirían para esquivar el límite de intentos)."""
     if req.app["cfg"].trust_proxy:
         xf = req.headers.get("X-Forwarded-For", "")
         if xf:
-            return xf.split(",")[0].strip()
+            return xf.split(",")[-1].strip()
     return req.remote or ""
 
 
+def too_many_fails(ip):
+    now = time.time()
+    if len(WEB_FAILS) > 10000:  # que un barrido de IPs no haga crecer la tabla sin límite
+        for k in [k for k, v in WEB_FAILS.items() if not v or now - v[-1] > 300]:
+            WEB_FAILS.pop(k, None)
+    lst = [t for t in WEB_FAILS.get(ip, []) if now - t < 300]
+    WEB_FAILS[ip] = lst
+    return len(lst) >= 8
+
+
 # --- middleware: sesión, CSRF, permisos ---------------------------------------
-PUBLIC = ("/login", "/static/", "/api/", "/healthz", "/setup-2fa")
-
-
 @web.middleware
 async def auth_mw(req, handler):
     store = req.app["store"]
     path = req.path
-    if path.startswith(("/static/", "/api/", "/healthz")):
+    if path.startswith(("/static/", "/api/", "/healthz", "/descargar")):
         return await handler(req)
     raw = req.cookies.get(COOKIE)
     u, row = store.token_user(raw, "web")
@@ -174,7 +210,7 @@ async def auth_mw(req, handler):
             raise web.HTTPForbidden(text="CSRF inválido")
     if u["must_change_pw"] and path not in ("/password", "/logout"):
         raise web.HTTPSeeOther("/password")
-    admin_only = path.startswith(("/users", "/teams", "/hosts", "/sessions", "/audit", "/access"))
+    admin_only = path.startswith(("/users", "/teams", "/hosts", "/sessions", "/audit"))
     if admin_only and u["role"] != "admin":
         raise web.HTTPForbidden(text="Solo administradores")
     return await handler(req)
@@ -194,15 +230,16 @@ async def login_get(req):
             '<label>Contraseña</label><input name="password" type="password" required>'
             '<label>Código 2FA <span class="muted">(si ya lo configuraste)</span></label>'
             '<input name="totp" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" placeholder="123 456">'
-            '<button class="primary">Entrar</button></form></div>')
+            '<button class="primary">Entrar</button>'
+            '<p class="muted" style="text-align:center;font-size:12.5px;margin:16px 0 0">¿Aún no tienes la app? '
+            '<a href="/descargar">Descarga Nexo</a></p></form></div>')
     return layout(req, "Ingresar", body)
 
 
 async def login_post(req):
     store, cfg = req.app["store"], req.app["cfg"]
     ip = client_ip(req)
-    lst = [t for t in WEB_FAILS.get(ip, []) if time.time() - t < 300]
-    if len(lst) >= 8:
+    if too_many_fails(ip):
         redirect("/login", err="Demasiados intentos. Espera unos minutos.")
     data = await req.post()
     u, err = store.check_login(data.get("username", ""), data.get("password", ""), data.get("totp", ""))
@@ -296,7 +333,7 @@ async def password_page(req):
 async def home(req):
     u = req["user"]
     if u["role"] != "admin":
-        raise web.HTTPSeeOther("/me")
+        raise web.HTTPSeeOther("/me" + (f"?{req.query_string}" if req.query_string else ""))
     store = req.app["store"]
     live = gateway.live_sessions()
     n_users = store.one("SELECT COUNT(*) c FROM users")["c"]
@@ -314,6 +351,77 @@ async def home(req):
     return layout(req, "Resumen", body, "home")
 
 
+def app_steps(cfg, where="abajo"):
+    """Cómo conectar la app a esta organización (igual en Ubuntu y Windows)."""
+    return (f'<ol class="steps"><li><b>Instala Nexo</b> en tu equipo (enlaces {where}).</li>'
+            '<li>Abre Nexo y, en la barra de la izquierda, entra a <b>Organizaciones</b> (el ícono del edificio).</li>'
+            '<li>Pulsa <b>+</b> (<i>Conectar a una organización</i>) y escribe la dirección '
+            f'<span class="mono">{e(cfg.public_url)}</span>, tu usuario, tu contraseña y el código 2FA.</li>'
+            '<li>Tus hosts aparecen en la lista: doble clic y entras. Nexo nunca recibe las credenciales de los servidores.</li></ol>')
+
+
+def download_cards():
+    d = DOWNLOADS
+    return ('<div class="cards dl">'
+            '<div class="card" id="dl-linux"><b>Ubuntu / Linux</b>'
+            f'<p><a class="btn primary-link" href="{d["linux_store"]}" target="_blank" rel="noopener">Snap Store</a></p>'
+            f'<span>o en una terminal:</span><div class="mono cmd">{e(d["linux_cmd"])}</div>'
+            f'<span>También hay paquete <a href="{d["releases"]}" target="_blank" rel="noopener">.deb</a>.</span></div>'
+            '<div class="card" id="dl-windows"><b>Windows 10 / 11</b>'
+            f'<p><a class="btn primary-link" href="{d["windows_store"]}" target="_blank" rel="noopener">Microsoft Store</a></p>'
+            f'<span>o el <a href="{d["releases"]}" target="_blank" rel="noopener">instalador .exe</a> '
+            '(Nexo-nativo-Setup) si tu equipo no tiene la Store.</span></div></div>')
+
+
+async def download_page(req):
+    cfg = req.app["cfg"]
+    body = ('<div class="center"><div class="login" style="width:640px">'
+            '<img src="/static/nexo.svg" alt=""><h1>Descarga Nexo</h1>'
+            f'<p class="sub">Para entrar a los servidores de <b>{e(cfg.org_name)}</b> necesitas la app Nexo, '
+            'gratuita y de código abierto.</p>' + download_cards()
+            + '<h2>Después de instalarla</h2>' + app_steps(cfg, "arriba")
+            + '<p class="muted" style="font-size:12.5px">¿Aún no activaste tu cuenta? Entra primero al '
+            '<a href="/login">panel</a> con la contraseña temporal: te pedirá cambiarla y activar el 2FA.</p>'
+            '<script>(function(){var w=/Windows/i.test(navigator.userAgent),c=document.querySelector(w?"#dl-windows":"#dl-linux");'
+            'if(c){c.classList.add("mine");c.parentNode.prepend(c);}})();</script>'
+            '</div></div>')
+    return layout(req, "Descargar Nexo", body)
+
+
+def invitation(cfg, username, password, full_name=""):
+    """Texto listo para enviarle a la persona por correo o chat."""
+    d = DOWNLOADS
+    return (f"Hola {full_name or username}:\n\n"
+            f"Ya tienes acceso a los servidores de {cfg.org_name} a través de Nexo.\n\n"
+            "1. Instala la app Nexo:\n"
+            f"   - Ubuntu: {d['linux_cmd']}  (o {d['linux_store']})\n"
+            f"   - Windows: {d['windows_store']}\n"
+            f"   - Otras descargas: {d['releases']}\n\n"
+            f"2. Activa tu cuenta en {cfg.public_url}\n"
+            f"   Usuario: {username}\n"
+            f"   Contraseña temporal: {password}\n"
+            "   Te pedirá cambiarla y activar el 2FA con Google Authenticator, Microsoft Authenticator o similar.\n\n"
+            "3. En Nexo: barra izquierda → Organizaciones (ícono del edificio) → + →\n"
+            f"   {cfg.public_url}, tu usuario, tu contraseña nueva y el código 2FA.\n\n"
+            f"Guía completa: {cfg.public_url.rstrip('/')}/descargar\n")
+
+
+def invitation_page(req, u, password, title, note):
+    cfg = req.app["cfg"]
+    text = invitation(cfg, u["username"], password, u["full_name"])
+    body = (f'<h1>{e(title)}</h1><p class="sub">{e(note)} La contraseña temporal se muestra <b>solo esta vez</b>: '
+            'no queda guardada en ningún lado.</p>'
+            '<div class="box" style="max-width:820px"><label>Invitación para enviarle</label>'
+            f'<textarea id="inv" readonly style="min-height:400px">{e(text)}</textarea>'
+            '<div class="actions" style="margin-top:10px"><button class="primary" type="button" id="copy">Copiar</button>'
+            f'<a class="btn" href="/users/{u["id"]}">Ir al usuario</a><a class="btn" href="/users">Volver a usuarios</a></div></div>'
+            '<script>document.getElementById("copy").onclick=function(){var t=document.getElementById("inv");t.select();'
+            'navigator.clipboard.writeText(t.value).then(()=>{this.textContent="Copiado";});};</script>')
+    resp = layout(req, title, body, "users")
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 async def me(req):
     store, cfg = req.app["store"], req.app["cfg"]
     u = req["user"]
@@ -328,9 +436,8 @@ async def me(req):
     body = (f'<h1>Mi acceso</h1><p class="sub">Hola {e(u["full_name"] or u["username"])}. Estos son los hosts a los que '
             'puedes entrar. Las credenciales las guarda el servidor: nunca se te entregan.</p>'
             '<table><tr><th>Host</th><th>Grupo</th><th>Permisos</th><th>Desde una terminal</th></tr>' + rows + '</table>'
-            '<h2>Con la app Nexo</h2><p class="muted">En Nexo: menú <b>Organizaciones → Agregar</b>, escribe '
-            f'<span class="mono">{e(cfg.public_url)}</span>, tu usuario, contraseña y código 2FA.</p>'
-            '<h2>Seguridad</h2><p><a class="btn" href="/password">Cambiar contraseña</a></p>')
+            '<h2>Con la app Nexo (recomendado)</h2>' + app_steps(cfg) + download_cards()
+            + '<h2>Seguridad</h2><p><a class="btn" href="/password">Cambiar contraseña</a></p>')
     return layout(req, "Mi acceso", body, "me")
 
 
@@ -439,12 +546,16 @@ async def users(req):
 async def user_new(req):
     store, f = req.app["store"], req["form"]
     name = f.get("username", "").strip()
-    if not name or store.user_by_name(name):
-        redirect("/users", err="Usuario vacío o ya existe")
+    if not re.fullmatch(r"[A-Za-z0-9._-]{2,40}", name):
+        redirect("/users", err="Usuario inválido: de 2 a 40 letras, números, punto, guion o guion bajo")
+    if store.user_by_name(name):
+        redirect("/users", err="Ese usuario ya existe")
     pw = temp_password()
-    store.create_user(name, pw, "admin" if f.get("role") == "admin" else "user", f.get("full_name", ""))
+    uid = store.create_user(name, pw, "admin" if f.get("role") == "admin" else "user", f.get("full_name", ""))
     store.audit(req["user"]["username"], "admin.crear_usuario", name, client_ip(req))
-    redirect("/users", ok=f"Usuario {name} creado. Contraseña temporal (se muestra solo esta vez): {pw}")
+    # se muestra en la respuesta, nunca en la URL (quedaría en el historial y en los logs del proxy)
+    return invitation_page(req, store.user(uid), pw, f"Usuario {name} creado",
+                           "Envíale esta invitación por un canal privado.")
 
 
 async def user_toggle(req):
@@ -482,16 +593,19 @@ async def user_edit(req):
                 redirect(f"/users/{uid}", err="No puedes quitarte el rol de administrador")
             store.run("UPDATE users SET full_name = ?, role = ? WHERE id = ?", f.get("full_name", ""), role, uid)
             store.run("DELETE FROM team_members WHERE user_id = ?", uid)
-            for tid in f.getall("teams", []):
-                store.run("INSERT OR IGNORE INTO team_members (team_id, user_id) VALUES (?,?)", int(tid), uid)
+            valid = {t["id"] for t in store.q("SELECT id FROM teams")}
+            for tid in {to_int(t) for t in f.getall("teams", [])} & valid:
+                store.run("INSERT OR IGNORE INTO team_members (team_id, user_id) VALUES (?,?)", tid, uid)
             store.audit(actor, "admin.editar_usuario", u["username"], client_ip(req))
             redirect(f"/users/{uid}", ok="Guardado")
         if action == "reset_pw":
             pw = temp_password()
             store.run("UPDATE users SET pw_hash = ?, must_change_pw = 1 WHERE id = ?", hash_password(pw), uid)
             store.revoke_user_tokens(uid)
+            gateway.kill_user(uid, "reiniciado")
             store.audit(actor, "admin.reset_password", u["username"], client_ip(req))
-            redirect(f"/users/{uid}", ok=f"Nueva contraseña temporal (solo se muestra ahora): {pw}")
+            return invitation_page(req, u, pw, f"Contraseña de {u['username']} restablecida",
+                                   "Sus sesiones se cerraron. Envíale estos datos por un canal privado.")
         if action == "reset_2fa":
             store.run("UPDATE users SET totp_enabled = 0, totp_secret = NULL, totp_last_step = 0 WHERE id = ?", uid)
             store.revoke_user_tokens(uid)
@@ -541,7 +655,10 @@ async def teams(req):
                 redirect("/teams", err="Ya existe un equipo con ese nombre")
             store.audit(req["user"]["username"], "admin.crear_equipo", f["name"].strip(), client_ip(req))
         elif f.get("action") == "delete":
-            tid = int(f.get("id", 0))
+            tid = to_int(f.get("id"))
+            members = {r["user_id"] for r in store.q("SELECT user_id FROM team_members WHERE team_id = ?", tid)}
+            for g in store.q("SELECT host_id FROM grants WHERE subject = 'team' AND subject_id = ?", tid):
+                gateway.kill_host(g["host_id"], members, "retirado (equipo eliminado)")
             store.run("DELETE FROM grants WHERE subject = 'team' AND subject_id = ?", tid)
             store.run("DELETE FROM teams WHERE id = ?", tid)
             store.audit(req["user"]["username"], "admin.eliminar_equipo", str(tid), client_ip(req))
@@ -570,12 +687,14 @@ async def hosts(req):
         n_grants = store.one("SELECT COUNT(*) c FROM grants WHERE host_id = ?", h["id"])["c"]
         rows.append(f'<tr><td><b>{e(h["name"])}</b><br><span class="muted">{e(h["grp"])}</span></td>'
                     f'<td class="mono">{e(h["username"])}@{e(h["address"])}:{h["port"]}</td>'
-                    f'<td>{"llave" if h["auth"] == "key" else "contraseña"}</td>'
+                    + (f'<td>{"llave" if h["auth"] == "key" else "contraseña"}</td>' if h["secret"] and h["username"] else
+                       f'<td><span class="pill warn">{"sin credencial" if not h["secret"] else "falta el usuario"}</span></td>') +
                     f'<td>{n_grants} regla(s)</td><td>{"sí" if h["record"] else "no"}</td>'
                     f'<td class="actions"><a class="btn small" href="/hosts/{h["id"]}">Editar y permisos</a></td></tr>')
     body = ('<h1>Hosts</h1><p class="sub">Servidores a los que Nexo da acceso. Las credenciales se guardan cifradas '
             '(AES-256-GCM) y nunca se muestran ni se entregan a los usuarios.</p>'
-            '<p><a class="btn" href="/hosts/new">+ Nuevo host</a></p>'
+            '<p class="actions" style="display:flex;gap:8px"><a class="btn" href="/hosts/new">+ Nuevo host</a>'
+            '<a class="btn" href="/hosts/import">Importar de MobaXterm, mRemoteNG, PuTTY…</a></p>'
             '<table><tr><th>Host</th><th>Destino</th><th>Credencial</th><th>Acceso</th><th>Graba</th><th></th></tr>'
             + "".join(rows) + "</table>")
     return layout(req, "Hosts", body, "hosts")
@@ -616,7 +735,9 @@ async def _save_host(req, hid):
     name, address, user = f.get("name", "").strip(), f.get("address", "").strip(), f.get("username", "").strip()
     if not (name and address and user):
         redirect(req.path, err="Faltan datos obligatorios")
-    port = int(f.get("port") or 22)
+    port = to_int(f.get("port"), 22)
+    if not 0 < port < 65536:
+        redirect(req.path, err="Puerto inválido")
     secret = f.get("secret", "")
     auth = "password" if f.get("auth") == "password" else "key"
     if auth == "key" and secret.strip():
@@ -630,13 +751,13 @@ async def _save_host(req, hid):
         if hid is None:
             hid = store.run("INSERT INTO hosts (name, grp, address, port, username, auth, icon, notes, record, created)"
                             " VALUES (?,?,?,?,?,?,?,?,?,?)", name, f.get("grp", "").strip(), address, port, user, auth,
-                            f.get("icon", ""), f.get("notes", ""), int(f.get("record", "1")), time.time())
+                            f.get("icon", ""), f.get("notes", ""), 0 if f.get("record") == "0" else 1, time.time())
             action = "admin.crear_host"
         else:
             old = store.one("SELECT address, port FROM hosts WHERE id = ?", hid)
             store.run("UPDATE hosts SET name=?, grp=?, address=?, port=?, username=?, auth=?, icon=?, notes=?, record=? WHERE id=?",
                       name, f.get("grp", "").strip(), address, port, user, auth, f.get("icon", ""), f.get("notes", ""),
-                      int(f.get("record", "1")), hid)
+                      0 if f.get("record") == "0" else 1, hid)
             if old and (old["address"], old["port"]) != (address, port):
                 store.run("UPDATE hosts SET host_key = NULL WHERE id = ?", hid)
             action = "admin.editar_host"
@@ -661,17 +782,29 @@ async def host_edit(req):
         if a == "save":
             return await _save_host(req, hid)
         if a == "grant":
-            subj, sid = f.get("subject", "user:0").split(":")
+            subj, _, sid = f.get("subject", "").partition(":")
+            sid = to_int(sid)
+            exists = (store.user(sid) if subj == "user" else
+                      store.one("SELECT id FROM teams WHERE id = ?", sid) if subj == "team" else None)
+            if exists is None:
+                redirect(f"/hosts/{hid}", err="Elige una persona o un equipo")
             store.run("INSERT INTO grants (subject, subject_id, host_id, shell, sftp, tunnel) VALUES (?,?,?,?,?,?) "
                       "ON CONFLICT(subject, subject_id, host_id) DO UPDATE SET shell=excluded.shell, sftp=excluded.sftp, "
                       "tunnel=excluded.tunnel", subj, int(sid), hid, int("shell" in f), int("sftp" in f), int("tunnel" in f))
             store.audit(actor, "admin.dar_acceso", f"{subj}:{sid} -> {h['name']}", client_ip(req))
             redirect(f"/hosts/{hid}", ok="Acceso actualizado")
         if a == "revoke":
-            g = store.one("SELECT * FROM grants WHERE id = ?", int(f.get("gid", 0)))
-            store.run("DELETE FROM grants WHERE id = ?", int(f.get("gid", 0)))
-            if g and g["subject"] == "user":
-                gateway.kill_user(g["subject_id"], "retirado para este host")
+            g = store.one("SELECT * FROM grants WHERE id = ? AND host_id = ?", to_int(f.get("gid")), hid)
+            if g:
+                store.run("DELETE FROM grants WHERE id = ?", g["id"])
+                if g["subject"] == "user":
+                    who = {g["subject_id"]}
+                else:
+                    who = {r["user_id"] for r in store.q("SELECT user_id FROM team_members WHERE team_id = ?",
+                                                         g["subject_id"])}
+                # solo se corta a quien ya no tenga acceso por otra regla
+                who = {uid for uid in who if not any(store.perms(uid, hid).values())}
+                gateway.kill_host(hid, who, "retirado para este host")
             store.audit(actor, "admin.quitar_acceso", f"{h['name']}", client_ip(req))
             redirect(f"/hosts/{hid}", ok="Acceso retirado")
         if a == "forget_key":
@@ -679,6 +812,7 @@ async def host_edit(req):
             store.audit(actor, "admin.olvidar_huella", h["name"], client_ip(req))
             redirect(f"/hosts/{hid}", ok="Huella olvidada: se aceptará la próxima")
         if a == "delete":
+            gateway.kill_host(hid, None, "retirado (host eliminado)")
             store.run("DELETE FROM hosts WHERE id = ?", hid)
             store.audit(actor, "admin.eliminar_host", h["name"], client_ip(req))
             redirect("/hosts", ok=f"{h['name']} eliminado")
@@ -718,6 +852,154 @@ async def host_edit(req):
     return layout(req, h["name"], body, "hosts")
 
 
+# --- importar hosts de otras apps ----------------------------------------------------
+def _importers():
+    """El mismo lector de la app Nexo (nexo/importers.py). En la imagen Docker se copia como
+    nexo_server/importers.py; al correr desde el repo se toma directo de ../nexo."""
+    try:
+        from . import importers  # noqa: PLC0415
+        return importers
+    except ImportError:
+        import importlib.util  # noqa: PLC0415
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "nexo", "importers.py")
+        spec = importlib.util.spec_from_file_location("nexo_importers", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+
+IMPORT_SOURCES = (("", "Detectar por el archivo"), ("mobaxterm", "MobaXterm (.mxtsessions, MobaXterm.ini)"),
+                  ("mremoteng", "mRemoteNG (confCons.xml)"), ("putty", "PuTTY (.reg exportado del registro)"),
+                  ("kitty", "KiTTY (.reg)"), ("remmina", "Remmina (.remmina)"))
+
+
+def import_entries(store, entries, source_label, shared=None, team_id=None, perms=(1, 1, 0)):
+    """Crea hosts SSH a partir de entradas del importador. Devuelve (creados, repetidos, sin_credencial, no_ssh)."""
+    created, dup, nocred, other = [], [], [], {}
+    for en in entries:
+        if en["protocol"] != "ssh":
+            other.setdefault(en["protocol"].upper(), []).append(en["name"])
+            continue
+        if not en["host"]:
+            continue
+        user = en["user"] or (shared or {}).get("user") or ""
+        same = store.one("SELECT name FROM hosts WHERE address = ? AND port = ? AND username = ?",
+                         en["host"], en["port"], user)
+        if same:
+            dup.append(f'{en["name"]} → ya está como {same["name"]}')
+            continue
+        name, n = en["name"][:80] or en["host"], 2
+        while store.one("SELECT id FROM hosts WHERE name = ?", name):
+            name, n = f'{en["name"][:74]} ({n})', n + 1
+        grp = " / ".join([source_label, *en["path"]])[:120]
+        if en["password"]:
+            auth, secret = "password", en["password"]
+        elif shared and shared.get("secret"):
+            auth, secret = shared["auth"], shared["secret"]
+        else:
+            auth, secret = "key", ""
+        hid = store.run("INSERT INTO hosts (name, grp, address, port, username, auth, icon, notes, record, created)"
+                        " VALUES (?,?,?,?,?,?,?,?,?,?)", name, grp, en["host"], en["port"], user, auth, "",
+                        (en["notes"] or "")[:500], 1, time.time())
+        if secret:
+            store.run("UPDATE hosts SET secret = ? WHERE id = ?", store.seal(hid, secret), hid)
+        if not secret or not user:
+            nocred.append(name + ("" if user else " (falta el usuario)"))
+        if team_id:
+            store.run("INSERT OR IGNORE INTO grants (subject, subject_id, host_id, shell, sftp, tunnel) "
+                      "VALUES ('team',?,?,?,?,?)", team_id, hid, *perms)
+        created.append(name)
+    return created, dup, nocred, other
+
+
+async def host_import(req):
+    store = req.app["store"]
+    teams = store.q("SELECT * FROM teams ORDER BY name")
+    if req.method == "POST":
+        f = req["form"]
+        up = f.get("file")
+        if not hasattr(up, "file"):
+            redirect("/hosts/import", err="Elige el archivo exportado de la otra app")
+        imp = _importers()
+        fname = os.path.basename(up.filename or "conexiones")
+        raw = up.file.read()
+        # se escribe en una carpeta temporal privada solo mientras se lee, y se borra al terminar
+        with tempfile.TemporaryDirectory(dir=store.data_dir) as tmp:
+            path = os.path.join(tmp, re.sub(r"[^A-Za-z0-9._-]", "_", fname)[-80:] or "conexiones")
+            with open(path, "wb") as fh:
+                fh.write(raw)
+            source = f.get("source") or imp.guess_source(path)
+            if source not in {k for k, _ in IMPORT_SOURCES if k}:
+                redirect("/hosts/import", err="No reconozco ese archivo. Elige el programa de origen en la lista.")
+            try:
+                entries, warnings = imp.read_source(source, [path], f.get("mr_password") or None)
+            except imp.NeedsPassword as ex:
+                redirect("/hosts/import", err=("La contraseña maestra de mRemoteNG no es correcta" if ex.wrong else
+                                               "Ese archivo de mRemoteNG está protegido: vuelve a subirlo con su contraseña maestra"))
+            except imp.ImportError_ as ex:
+                redirect("/hosts/import", err=str(ex))
+            except Exception:  # noqa: BLE001
+                redirect("/hosts/import", err="No se pudo leer el archivo. ¿Es el que exporta esa app?")
+        shared = None
+        secret = f.get("secret", "")
+        if secret.strip():
+            auth = "password" if f.get("auth") == "password" else "key"
+            if auth == "key":
+                import asyncssh  # noqa: PLC0415
+                try:
+                    asyncssh.import_private_key(secret.strip())
+                except Exception:  # noqa: BLE001
+                    redirect("/hosts/import", err="La llave privada común no es válida (¿tiene frase? quítasela antes)")
+                secret = secret.strip() + "\n"
+            shared = {"auth": auth, "secret": secret, "user": f.get("user", "").strip()}
+        elif f.get("user", "").strip():
+            shared = {"user": f.get("user", "").strip()}
+        team = to_int(f.get("team"))
+        team_id = team if any(t["id"] == team for t in teams) else None
+        label = imp.SOURCES.get(source, source)
+        created, dup, nocred, other = import_entries(store, entries, label, shared, team_id)
+        store.audit(req["user"]["username"], "admin.importar_hosts",
+                    f"{label}: {len(created)} creados, {len(dup)} repetidos, {len(nocred)} sin credencial", client_ip(req))
+
+        def lst(title, items, cls=""):
+            if not items:
+                return ""
+            return (f'<h2>{e(title)} ({len(items)})</h2><p class="{cls}">' + ", ".join(e(i) for i in items[:200])
+                    + ("…" if len(items) > 200 else "") + "</p>")
+        skipped = [f"{len(v)} de tipo {k}: " + ", ".join(v[:8]) + ("…" if len(v) > 8 else "") for k, v in other.items()]
+        body = (f'<h1>Importación de {e(label)}</h1><p class="sub">{len(created)} host(s) nuevos en el grupo '
+                f'<b>{e(label)}</b>' + (", con acceso para el equipo elegido" if team_id and created else "") + '.</p>'
+                + lst("Creados", created)
+                + lst("Sin credencial: cárgala en cada host antes de dar acceso", nocred, "flash err")
+                + lst("Ya existían (no se tocaron)", dup, "muted")
+                + lst("No importados: la puerta de Nexo Server solo maneja SSH", skipped, "muted")
+                + lst("Avisos del lector", [w for w in warnings if w], "muted")
+                + '<p><a class="btn" href="/hosts">Ir a hosts</a></p>')
+        return layout(req, "Importación", body, "hosts")
+    opts = "".join(f'<option value="{k}">{e(t)}</option>' for k, t in IMPORT_SOURCES)
+    topts = '<option value="">— ninguno —</option>' + "".join(
+        f'<option value="{t["id"]}">{e(t["name"])}</option>' for t in teams)
+    body = ('<h1>Importar hosts</h1><p class="sub">Trae las conexiones SSH que tu equipo ya tiene en otra app. '
+            'Quedan en un grupo con el nombre de esa app. Las de RDP, VNC y otros tipos se informan pero no se '
+            'importan, porque la puerta solo maneja SSH. Las repetidas (misma dirección, puerto y usuario) se saltan.</p>'
+            f'<form class="box" method="post" enctype="multipart/form-data" style="max-width:820px">{csrf_input(req)}'
+            '<label>Archivo exportado</label><input type="file" name="file" required '
+            'accept=".mxtsessions,.ini,.xml,.reg,.remmina">'
+            f'<label>Programa de origen</label><select name="source">{opts}</select>'
+            '<label>Contraseña maestra de mRemoteNG <span class="muted">(solo si la pusiste; con la de fábrica no hace falta)</span></label>'
+            '<input type="password" name="mr_password" autocomplete="off">'
+            '<h2>Credencial común <span class="muted" style="font-weight:400">(opcional)</span></h2>'
+            '<p class="muted">MobaXterm y PuTTY no exportan contraseñas ni llaves. Si estos servidores usan la misma llave '
+            '(o contraseña), cárgala aquí y se aplica a los que no traigan la suya. Las que vienen en mRemoteNG se respetan.</p>'
+            '<div class="grid2"><div><label>Usuario por defecto</label><input name="user" placeholder="si el origen no lo trae"></div>'
+            '<div><label>Tipo</label><select name="auth"><option value="key">Llave privada</option>'
+            '<option value="password">Contraseña</option></select></div></div>'
+            '<label>Llave privada o contraseña</label><textarea name="secret" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----  …"></textarea>'
+            f'<label>Dar acceso (terminal y SFTP) al equipo</label><select name="team">{topts}</select>'
+            '<p><button class="primary">Importar</button></p></form>')
+    return layout(req, "Importar hosts", body, "hosts")
+
+
 # --- auditoría -------------------------------------------------------------------
 def audit_table(rows):
     if not rows:
@@ -739,22 +1021,40 @@ def _bearer(req):
     return h[7:] if h.startswith("Bearer ") else ""
 
 
+def _server_meta(req):
+    return {"version": req.app["version"], "api": API_VERSION, "min_client": MIN_CLIENT,
+            "download_url": req.app["cfg"].public_url.rstrip("/") + "/descargar"}
+
+
 async def api_info(req):
     cfg = req.app["cfg"]
     return web.json_response({"name": cfg.org_name, "ssh_host": cfg.public_host, "ssh_port": cfg.public_ssh_port,
-                              "fingerprint": req.app["fingerprint"], "version": req.app["version"]})
+                              "fingerprint": req.app["fingerprint"], **_server_meta(req)})
+
+
+def _client_too_old(client):
+    """La app manda «Nexo/2.11.0 (linux)». Las anteriores mandaban solo «Nexo»: esas se aceptan,
+    porque toda app que sabe conectarse a una organización ya cumple la mínima actual."""
+    m = re.match(r"Nexo/(\d+(?:\.\d+)*)", client or "")
+    return bool(m) and ver_tuple(m.group(1)) < ver_tuple(MIN_CLIENT)
 
 
 async def api_login(req):
     store, cfg = req.app["store"], req.app["cfg"]
     ip = client_ip(req)
-    lst = [t for t in WEB_FAILS.get(ip, []) if time.time() - t < 300]
-    if len(lst) >= 8:
+    if too_many_fails(ip):
         return web.json_response({"error": "Demasiados intentos. Espera unos minutos."}, status=429)
     try:
         data = await req.json()
     except Exception:  # noqa: BLE001
         return web.json_response({"error": "JSON inválido"}, status=400)
+    if not isinstance(data, dict):
+        return web.json_response({"error": "JSON inválido"}, status=400)
+    client = str(data.get("client", "app"))[:80]
+    if _client_too_old(client):
+        return web.json_response({"error": f"Tu versión de Nexo es muy antigua para este servidor (mínimo {MIN_CLIENT}). "
+                                           f"Actualízala desde {cfg.public_url.rstrip('/')}/descargar",
+                                  "code": "client_too_old", **_server_meta(req)}, status=426)
     u, err = store.check_login(data.get("username", ""), data.get("password", ""), data.get("totp", ""))
     if u is None:
         WEB_FAILS.setdefault(ip, []).append(time.time())
@@ -764,11 +1064,12 @@ async def api_login(req):
         return web.json_response({"error": f"Primero activa tu 2FA entrando a {cfg.public_url}"}, status=403)
     if u["must_change_pw"]:
         return web.json_response({"error": f"Debes cambiar tu contraseña temporal en {cfg.public_url}"}, status=403)
-    tok, _ = store.issue_token(u["id"], "app", cfg.token_hours, str(data.get("client", "app"))[:80])
-    store.audit(u["username"], "app.login", "", ip)
+    tok, _ = store.issue_token(u["id"], "app", cfg.token_hours, client)
+    store.audit(u["username"], "app.login", client, ip)
     return web.json_response({"token": tok, "expires": time.time() + cfg.token_hours * 3600,
                               "username": u["username"], "name": cfg.org_name, "ssh_host": cfg.public_host,
-                              "ssh_port": cfg.public_ssh_port, "fingerprint": req.app["fingerprint"]})
+                              "ssh_port": cfg.public_ssh_port, "fingerprint": req.app["fingerprint"],
+                              **_server_meta(req)})
 
 
 async def api_hosts(req):
@@ -822,6 +1123,8 @@ def make_app(store, cfg, fingerprint, version):
     r.add_route("*", "/teams", teams)
     r.add_get("/hosts", hosts)
     r.add_route("*", "/hosts/new", host_new)
+    r.add_route("*", "/hosts/import", host_import)
+    r.add_get("/descargar", download_page)
     r.add_route("*", "/hosts/{hid:\\d+}", host_edit)
     r.add_get("/audit", audit)
     r.add_get("/api/v1/info", api_info)

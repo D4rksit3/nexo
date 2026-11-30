@@ -280,16 +280,32 @@ actualizaciones** la lanza a mano.
 - Que ese servidor **llegue por red** (o VPN) a los hosts que vas a administrar.
 - Un **dominio** y un proxy con **HTTPS** para el panel: Nginx, Nginx Proxy Manager, Traefik o Caddy.
 
-### Paso 2 — Descargar el proyecto
+### Paso 2 — Descargar el docker-compose
+
+La imagen está publicada en `ghcr.io/d4rksit3/nexo-server` (amd64 y arm64), así que no hace falta
+compilar nada:
 
 ```bash
-git clone https://github.com/D4rksit3/nexo.git
-cd nexo/server
+mkdir nexo-server && cd nexo-server
+curl -fsSLO https://raw.githubusercontent.com/D4rksit3/nexo/main/server/docker-compose.yml
 ```
+
+> **TrueNAS SCALE:** *Apps → Discover Apps → Custom App → Install via YAML*, pega ese mismo archivo y
+> cambia el volumen por un dataset (`/mnt/<pool>/apps/nexo-server:/data`). Funciona con el usuario
+> `568` de TrueNAS: el contenedor solo necesita poder escribir en `/data`.
 
 ### Paso 3 — Configurar
 
-Edita `docker-compose.yml` y cambia como mínimo estas tres variables:
+Primero genera la **llave maestra**, la que cifra las credenciales de tus servidores:
+
+```bash
+docker run --rm ghcr.io/d4rksit3/nexo-server:1.1.0 python -m nexo_server gen-key
+```
+
+Guárdala en tu gestor de contraseñas, **fuera** del servidor: sin ella las credenciales no se pueden
+recuperar, y si queda en el mismo respaldo que la base, quien tenga el respaldo puede descifrarlas.
+
+Después edita `docker-compose.yml` y cambia como mínimo estas variables:
 
 ```yaml
     environment:
@@ -297,14 +313,17 @@ Edita `docker-compose.yml` y cambia como mínimo estas tres variables:
       NEXO_PUBLIC_HOST: "nexo.acme.com"              # dónde se conectan por SSH
       NEXO_PUBLIC_URL: "https://nexo.acme.com"       # dirección del panel (con HTTPS)
       NEXO_TRUST_PROXY: "1"                          # si está detrás de un proxy
+      NEXO_MASTER_KEY: "la-llave-de-gen-key"
 ```
+
+En Docker Swarm o con *secrets* puedes usar `NEXO_MASTER_KEY_FILE=/run/secrets/nexo_key` en su lugar.
 
 Todas las opciones están en la [referencia](#8-referencia-variables-y-puertos).
 
 ### Paso 4 — Levantar el servidor
 
 ```bash
-docker compose up -d --build
+docker compose up -d
 docker compose logs nexo
 ```
 
@@ -373,11 +392,19 @@ conectarse, idealmente por VPN o con una lista de IPs permitidas en el firewall.
 La primera conexión fija la huella del servidor. Si después cambia, Nexo rechaza la conexión hasta
 que un administrador la revise.
 
+**¿Ya los tienes en otra app?** **Hosts → Importar** trae las conexiones SSH de **MobaXterm**
+(`.mxtsessions` / `MobaXterm.ini`), **mRemoteNG** (`confCons.xml`, con sus contraseñas), **PuTTY** y
+**KiTTY** (`.reg`) y **Remmina**. Quedan en un grupo con el nombre de esa app y su árbol de carpetas.
+Como MobaXterm y PuTTY no exportan contraseñas ni llaves, puedes cargar una **credencial común** que
+se aplica a las que no traigan la suya, y dar acceso a un equipo en el mismo paso. Las repetidas se
+saltan, y las de RDP o VNC se informan pero no se importan, porque la puerta solo maneja SSH.
+
 ### Paso 8 — Crear usuarios y equipos
 
-- **Usuarios → Nuevo usuario:** se genera una contraseña temporal, que se muestra **una sola vez**.
-  Entrégasela a la persona por un canal seguro. En su primer ingreso al panel la cambiará y activará
-  su 2FA.
+- **Usuarios → Nuevo usuario:** se genera una contraseña temporal y una **invitación lista para
+  copiar**, con los enlaces para instalar la app (Snap Store y Microsoft Store), la dirección del panel
+  y los pasos. La contraseña se muestra **una sola vez** y no queda guardada en ningún lado: envíala
+  por un canal privado. En su primer ingreso al panel la persona la cambiará y activará su 2FA.
 - **Equipos:** agrupa personas (Soporte, Desarrollo, Proveedor X…) para dar permisos en bloque. Los
   miembros se asignan al editar cada usuario.
 
@@ -401,7 +428,12 @@ En la ficha de cada host, **«Dar acceso a»** una persona o un equipo y marca l
 
 ### Con la app Nexo (recomendado)
 
-1. En la app, icono del **edificio** en la barra izquierda → **Conectar a una organización**.
+Cada persona necesita la app, que es gratuita: en **Ubuntu** desde la Snap Store
+(`sudo snap install nexo`) o el `.deb`, y en **Windows 10/11** desde la Microsoft Store o el
+instalador. El panel tiene una página pública, `https://nexo.acme.com/descargar`, que muestra primero
+la opción de su sistema y los pasos siguientes.
+
+1. En la app, icono del **edificio** en la barra izquierda → **+ (Conectar a una organización)**.
 2. Escribe la URL del panel (`https://nexo.acme.com`), tu usuario, tu contraseña y el código 2FA.
 3. Aparecen los hosts que te asignaron, en su propio grupo. Doble clic para entrar; también puedes
    abrir SFTP y dividir la pantalla como con cualquier host.
@@ -409,6 +441,9 @@ En la ficha de cada host, **«Dar acceso a»** una persona o un equipo y marca l
 <img src="docs/img/app-06-organizaciones.png" alt="Organizaciones en la app" width="760">
 
 La sesión de la app dura `NEXO_TOKEN_HOURS` horas (12 por defecto). Después pide de nuevo el 2FA.
+
+Si alguien usa una versión de la app demasiado antigua para el servidor, el ingreso le responde
+con el enlace de descarga en vez de fallar sin explicación.
 
 ### Con cualquier cliente SSH
 
@@ -454,7 +489,7 @@ Todo el estado vive en el volumen `nexo-data` (`/data` dentro del contenedor):
 | Archivo | Contenido |
 |---|---|
 | `nexo.db` | Usuarios, equipos, hosts, permisos, sesiones y auditoría |
-| `master.key` | Llave que cifra las credenciales. **Sin ella no se pueden recuperar.** |
+| `master.key` | Solo si no definiste `NEXO_MASTER_KEY`: la llave que cifra las credenciales. **Sin ella no se pueden recuperar.** |
 | `ssh_host_ed25519_key` | Identidad de la puerta SSH. Si cambia, los clientes ven una alerta. |
 | `recordings/` | Grabaciones `.cast` |
 
@@ -465,13 +500,23 @@ docker run --rm -v nexo-data:/data -v "$PWD":/respaldo alpine \
   tar czf /respaldo/nexo-$(date +%F).tar.gz -C /data .
 ```
 
-Guarda además una copia de `master.key` aparte, en un lugar seguro.
-
-**Actualizar a una versión nueva:**
+La llave maestra **no** debe ir en ese mismo respaldo. Si tu instalación es anterior a la 1.1.0 y la
+llave está en `/data/master.key`, pásala a la variable (es la misma llave, nada se vuelve a cifrar):
 
 ```bash
-cd nexo && git pull
-cd server && docker compose up -d --build
+docker compose exec nexo base64 -w0 /data/master.key     # copia el resultado a NEXO_MASTER_KEY
+docker compose up -d                                     # ya arranca con la variable
+docker compose exec nexo rm /data/master.key             # y quítala del volumen
+```
+
+Si arrancas con una llave distinta de la que cifró los hosts, Nexo Server se detiene con un aviso en
+vez de arrancar sin poder usar las credenciales.
+
+**Actualizar a una versión nueva:** cambia la etiqueta de la imagen en el `docker-compose.yml`
+(por ejemplo `:1.1.0` → `:1.2.0`) y:
+
+```bash
+docker compose pull && docker compose up -d
 ```
 
 ---
@@ -490,7 +535,9 @@ cd server && docker compose up -d --build
 | `NEXO_WEB_HOURS` | `8` | Duración de la sesión en el panel |
 | `NEXO_RECORD` | `1` | Grabar sesiones de terminal (también se elige por host) |
 | `NEXO_ADMIN_USER` | `admin` | Nombre del primer administrador |
-| `NEXO_MASTER_KEY` | archivo | Llave maestra en base64 (32 bytes). Si no se define, se genera en `/data/master.key` |
+| `NEXO_MASTER_KEY` | archivo | Llave maestra en base64 (32 bytes; `python -m nexo_server gen-key`). Si no se define, se genera en `/data/master.key` |
+| `NEXO_MASTER_KEY_FILE` | — | Lo mismo, leída de un archivo (secreto de Docker) |
+| `NEXO_RECORD_DAYS` | `0` | Borra las grabaciones con más de N días (`0` = nunca) |
 
 | Puerto | Uso | Exponer |
 |---|---|---|
@@ -509,7 +556,12 @@ cd server && docker compose up -d --build
 - **Tokens de la app:** temporales, guardados como hash y anulados al bloquear.
 - **Huella de cada host destino:** se fija en la primera conexión; si cambia, se rechaza.
 - **Panel:** cookies `HttpOnly` y `SameSite=Strict`, CSRF, CSP y protección contra iframes.
-- **Contenedor:** usuario sin privilegios; los archivos de `/data` tienen permiso `600`.
+- **Contenedor:** usuario sin privilegios (uid `10001`, o el que asigne la plataforma, como el `568`
+  de TrueNAS); los archivos de `/data` tienen permiso `600`.
+- **Detrás de un proxy:** se toma la última dirección de `X-Forwarded-For`, la que agrega el proxy, así
+  que falsificar las anteriores no sirve para esquivar el límite de intentos.
+- **Permisos en vivo:** quitar un acceso, eliminar un host o un equipo corta las conexiones abiertas
+  afectadas, y cada canal nuevo vuelve a comprobar el permiso.
 - **App:** bóveda AES-256-GCM + scrypt; las llaves privadas solo viven en un agente SSH propio; las
   contraseñas se pasan por variables de entorno, nunca en la línea de comandos.
 
@@ -522,8 +574,6 @@ cd server && docker compose up -d --build
 - Las grabaciones guardan lo que se vio en pantalla, no lo que se tecleó. Así no quedan, por ejemplo,
   las contraseñas que se escriben en `sudo`.
 - La llave privada de cada host debe cargarse sin frase de paso; queda cifrada en el servidor.
-- En Windows la app no es nativa: corre sobre WSL2 (Windows 10 21H2+ / 11, con la virtualización
-  activada en la BIOS).
 - Las bases de datos se conectan desde la app (directo o por túnel SSH); Nexo Server todavía no las
   administra ni las graba.
 

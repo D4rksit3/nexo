@@ -1,0 +1,92 @@
+name: Nexo Server (imagen Docker)
+
+# Compila y prueba la imagen en cada cambio del servidor.
+# Al empujar una etiqueta server-vX.Y.Z la publica en ghcr.io/<dueño>/nexo-server
+# con las etiquetas X.Y.Z, X.Y y latest (amd64 y arm64).
+on:
+  push:
+    paths: ["server/**", "nexo/importers.py", ".github/workflows/nexo-server.yml"]
+    tags: ["server-v*"]
+  pull_request:
+    paths: ["server/**", "nexo/importers.py"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Versión
+        id: v
+        run: |
+          code=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' server/nexo_server/__init__.py)
+          echo "version=$code" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/server-v* && "${GITHUB_REF#refs/tags/server-v}" != "$code" ]]; then
+            echo "::error::La etiqueta ${GITHUB_REF#refs/tags/} no coincide con __version__ = $code"; exit 1
+          fi
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Compilar para probar
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: server/Dockerfile
+          load: true
+          tags: nexo-server:ci
+          build-args: VERSION=${{ steps.v.outputs.version }}
+
+      - name: Prueba de humo (uid 568 como TrueNAS, llave por variable)
+        run: |
+          mkdir -p /tmp/nexo-data && sudo chown 568:568 /tmp/nexo-data
+          key=$(docker run --rm nexo-server:ci python -m nexo_server gen-key)
+          docker run -d --name nx --user 568:568 -e NEXO_MASTER_KEY="$key" -e NEXO_PUBLIC_URL=http://127.0.0.1:18080 \
+            -v /tmp/nexo-data:/data -p 18080:8080 -p 12222:2222 nexo-server:ci
+          for i in $(seq 1 30); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' nx)" = healthy ] && break; sleep 2
+          done
+          docker inspect -f '{{.State.Health.Status}}' nx | grep -q healthy
+          curl -fsS http://127.0.0.1:18080/api/v1/info | tee /dev/stderr | grep -q '"api": 1'
+          curl -fsS http://127.0.0.1:18080/descargar | grep -q "snap install nexo"
+          docker logs nx 2>&1 | grep -q "primer administrador creado"
+          test ! -e /tmp/nexo-data/master.key
+          docker exec nx python -c "import nexo_server.importers"
+          docker rm -f nx
+
+      - name: Login a GHCR
+        if: startsWith(github.ref, 'refs/tags/server-v')
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Etiquetas
+        if: startsWith(github.ref, 'refs/tags/server-v')
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/nexo-server
+          tags: |
+            type=match,pattern=server-v(\d+\.\d+\.\d+),group=1
+            type=match,pattern=server-v(\d+\.\d+)\.\d+,group=1
+            type=raw,value=latest
+
+      - name: Publicar (amd64 + arm64)
+        if: startsWith(github.ref, 'refs/tags/server-v')
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: server/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: VERSION=${{ steps.v.outputs.version }}

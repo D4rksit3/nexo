@@ -4,9 +4,13 @@
   python -m nexo_server create-admin U  crea un administrador (muestra su contraseña temporal)
   python -m nexo_server reset-2fa U     reinicia el 2FA de un usuario
   python -m nexo_server unblock U       desbloquea a un usuario
+  python -m nexo_server gen-key         genera una llave maestra para NEXO_MASTER_KEY
+  python -m nexo_server.health          comprueba que el panel responde (lo usa Docker; liviano)
 """
 import asyncio
+import base64
 import logging
+import secrets
 import os
 import signal
 import sys
@@ -45,6 +49,7 @@ async def serve(cfg, store):
     log.info("Panel web en %s (escuchando %s:%s)", cfg.public_url, cfg.http_bind, cfg.http_port)
     # al arrancar, las sesiones que quedaron abiertas por un reinicio se marcan cerradas
     store.run("UPDATE sessions SET ended = started WHERE ended IS NULL")
+    purge = asyncio.ensure_future(_purge_loop(store, cfg.record_days)) if cfg.record_days > 0 else None
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for s in (signal.SIGINT, signal.SIGTERM):
@@ -53,12 +58,33 @@ async def serve(cfg, store):
         except NotImplementedError:
             pass
     await stop.wait()
+    if purge:
+        purge.cancel()
     gw.close()
     await runner.cleanup()
 
 
+async def _purge_loop(store, days):
+    while True:
+        n = store.purge_recordings(days)
+        if n:
+            log.info("Grabaciones con más de %s días borradas: %s", days, n)
+            store.audit("sistema", "grabaciones.purga", f"{n} borradas (más de {days} días)")
+        await asyncio.sleep(6 * 3600)
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    # Con un uid sin entrada en /etc/passwd (TrueNAS usa 568, Kubernetes uno al azar) asyncssh no
+    # puede averiguar el usuario local y falla al conectar a los hosts: se le da uno.
+    for var in ("USER", "LOGNAME"):
+        os.environ.setdefault(var, "nexo")
+    if argv and argv[0] == "healthcheck":
+        from .health import main as health
+        health()
+    if argv and argv[0] == "gen-key":
+        print(base64.b64encode(secrets.token_bytes(32)).decode())
+        return
     os.umask(0o077)
     logging.basicConfig(level=os.environ.get("NEXO_LOG", "INFO"),
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -89,6 +115,12 @@ def main(argv=None):
             store.audit("consola", "admin.desbloquear", name)
             print(f"{name} desbloqueado")
         return
+    if not store.check_key():
+        sys.exit("La llave maestra no descifra las credenciales guardadas. ¿Cambió NEXO_MASTER_KEY? "
+                 "Usa la misma llave con la que se cargaron los hosts.")
+    if not store.key_external:
+        log.warning("La llave maestra está en %s/master.key, junto a la base. Un respaldo de esa carpeta "
+                    "basta para descifrar las credenciales: considera pasarla por NEXO_MASTER_KEY.", cfg.data_dir)
     bootstrap_admin(store)
     log.info("Nexo Server %s · organización: %s · datos en %s", __version__, cfg.org_name, cfg.data_dir)
     asyncio.run(serve(cfg, store))

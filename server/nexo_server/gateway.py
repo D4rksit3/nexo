@@ -57,6 +57,22 @@ def kill_user(user_id, reason="bloqueado por el administrador"):
     return n
 
 
+def kill_host(host_id, user_ids=None, reason="retirado"):
+    """Corta las conexiones abiertas hacia un host (de todos, o solo de esos usuarios)."""
+    n = 0
+    for conn, state in list(CONN_STATE.items()):
+        if state.host is None or state.host["id"] != host_id:
+            continue
+        if user_ids is not None and (state.user is None or state.user["id"] not in user_ids):
+            continue
+        try:
+            conn.disconnect(asyncssh.DISC_BY_APPLICATION, f"Nexo: acceso {reason}")
+            n += 1
+        except Exception:  # noqa: BLE001
+            pass
+    return n
+
+
 def kill_session(session_id):
     for conn, state in list(CONN_STATE.items()):
         if session_id in state.session_ids:
@@ -74,6 +90,9 @@ def live_sessions():
 
 def _too_many_fails(ip):
     now = time.time()
+    if len(FAILS) > 10000:  # que un barrido de IPs no haga crecer la tabla sin límite
+        for k in [k for k, v in FAILS.items() if not v or now - v[-1] > FAIL_WINDOW]:
+            FAILS.pop(k, None)
     lst = [t for t in FAILS.get(ip, []) if now - t < FAIL_WINDOW]
     FAILS[ip] = lst
     return len(lst) >= MAX_FAILS
@@ -198,14 +217,28 @@ class GatewayServer(asyncssh.SSHServer):
             _fail(self.ip)
             return False
         u, err = self.store.check_login(uname, responses[0], responses[1], require_totp=True)
-        if u is None or not u["totp_enabled"]:
+        if u is not None and not u["totp_enabled"]:
+            u, err = None, "2FA no configurado"
+        if u is not None and u["must_change_pw"]:
+            u, err = None, "debe cambiar la contraseña temporal en el panel"
+        if u is None:
             _fail(self.ip)
-            self.store.audit(uname, "ssh.login_fallido", err or "2FA no configurado", self.ip)
+            self.store.audit(uname, "ssh.login_fallido", err, self.ip)
             return False
         ok = self._authorize(u)
         if not ok:
             _fail(self.ip)
         return ok
+
+    def _refresh(self):
+        """Antes de cada canal nuevo: el host sigue existiendo y el permiso sigue vigente."""
+        h = self.store.one("SELECT * FROM hosts WHERE id = ?", self.host["id"])
+        u = self.store.user(self.user["id"])
+        if h is None or u is None or u["disabled"]:
+            self.perms = {"shell": False, "sftp": False, "tunnel": False}
+            return
+        self.host = h
+        self.perms = self.store.perms(self.user["id"], h["id"])
 
     # --- conexión al host real ------------------------------------------
     async def target_conn(self):
@@ -213,6 +246,9 @@ class GatewayServer(asyncssh.SSHServer):
             if self.target is not None:
                 return self.target
             h = self.host
+            if not h["secret"] or not h["username"]:
+                raise asyncssh.DisconnectError(asyncssh.DISC_NO_MORE_AUTH_METHODS_AVAILABLE,
+                                               "el host aún no tiene credencial; el administrador debe cargarla")
             secret = self.store.unseal(h["id"], h["secret"])
             kw = dict(host=h["address"], port=h["port"], username=h["username"], known_hosts=None,
                       connect_timeout=15, keepalive_interval=30)
@@ -260,6 +296,8 @@ class GatewayServer(asyncssh.SSHServer):
 
     # --- túneles (-L / -D) ------------------------------------------------
     def connection_requested(self, dest_host, dest_port, orig_host, orig_port):
+        if self.host is not None:
+            self._refresh()
         if not self.perms or not self.perms.get("tunnel"):
             self.store.audit(self.user["username"] if self.user else "?", "tunel.denegado",
                              f"{self.host['name'] if self.host else '?'} -> {dest_host}:{dest_port}", self.ip)
@@ -274,6 +312,7 @@ class GatewayServer(asyncssh.SSHServer):
 
     async def handle_process(self, process):
         """Terminal, comandos y SFTP."""
+        self._refresh()
         sub = process.subsystem
         if sub:
             if sub != "sftp" or not self.perms.get("sftp"):

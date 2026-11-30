@@ -1,6 +1,7 @@
 """Cliente de la API de Nexo Server (inicio de sesión con 2FA y lista de hosts permitidos)."""
 import json
 import ssl
+import sys
 import urllib.error
 import urllib.request
 
@@ -13,6 +14,13 @@ class OrgExpired(OrgError):
     pass
 
 
+def client_id():
+    """«Nexo/2.11.0 (linux)»: el servidor lo usa para avisar si la app es muy antigua."""
+    from . import __version__  # noqa: PLC0415
+
+    return f"Nexo/{__version__} ({'windows' if sys.platform == 'win32' else 'linux'})"
+
+
 def _norm(url):
     url = url.strip().rstrip("/")
     if not url.startswith(("http://", "https://")):
@@ -23,7 +31,7 @@ def _norm(url):
 def _call(url, path, payload=None, token=None, timeout=15):
     req = urllib.request.Request(_norm(url) + path, method="POST" if payload is not None else "GET")
     req.add_header("Accept", "application/json")
-    req.add_header("User-Agent", "Nexo")
+    req.add_header("User-Agent", client_id())
     if payload is not None:
         req.add_header("Content-Type", "application/json")
         req.data = json.dumps(payload).encode()
@@ -47,7 +55,7 @@ def _call(url, path, payload=None, token=None, timeout=15):
 
 
 def login(url, username, password, totp):
-    r = _call(url, "/api/v1/login", {"username": username, "password": password, "totp": totp, "client": "Nexo"})
+    r = _call(url, "/api/v1/login", {"username": username, "password": password, "totp": totp, "client": client_id()})
     return {"url": _norm(url), "name": r["name"], "username": r["username"], "token": r["token"],
             "expires": r["expires"], "ssh_host": r["ssh_host"], "ssh_port": r["ssh_port"],
             "fingerprint": r.get("fingerprint", "")}

@@ -166,7 +166,13 @@ class Store:
     def __init__(self, data_dir):
         self.data_dir = data_dir
         os.makedirs(data_dir, mode=0o700, exist_ok=True)
-        os.chmod(data_dir, 0o700)
+        try:
+            os.chmod(data_dir, 0o700)
+        except PermissionError:
+            pass  # volumen creado por la plataforma (TrueNAS, Kubernetes…) con otro dueño
+        if not os.access(data_dir, os.W_OK):
+            raise SystemExit(f"Nexo Server no puede escribir en {data_dir} (uid {os.getuid()}). "
+                             "Dale ese dueño a la carpeta de datos o corre el contenedor con el uid que la posee.")
         os.makedirs(os.path.join(data_dir, "recordings"), mode=0o700, exist_ok=True)
         self.key = self._master_key()
         self.lock = threading.RLock()
@@ -178,12 +184,24 @@ class Store:
         self.db.executescript(SCHEMA)
 
     def _master_key(self):
-        env = os.environ.get("NEXO_MASTER_KEY")
+        """La llave que cifra las credenciales de los hosts. Por orden: NEXO_MASTER_KEY (base64),
+        NEXO_MASTER_KEY_FILE (secreto de Docker) o, si no hay ninguna, master.key en la carpeta de datos."""
+        env = os.environ.get("NEXO_MASTER_KEY", "").strip()
+        src = "NEXO_MASTER_KEY"
+        kf = os.environ.get("NEXO_MASTER_KEY_FILE", "").strip()
+        if not env and kf:
+            with open(kf, encoding="utf-8") as f:
+                env, src = f.read().strip(), kf
         if env:
-            key = base64.b64decode(env)
+            try:
+                key = base64.b64decode(env, validate=True)
+            except ValueError:
+                key = b""
             if len(key) != 32:
-                raise SystemExit("NEXO_MASTER_KEY debe ser 32 bytes en base64")
+                raise SystemExit(f"{src} debe ser 32 bytes en base64 (genera una con: python -m nexo_server gen-key)")
+            self.key_external = True
             return key
+        self.key_external = False
         path = os.path.join(self.data_dir, "master.key")
         if not os.path.exists(path):
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -201,6 +219,32 @@ class Store:
         if not blob:
             return ""
         return AESGCM(self.key).decrypt(blob[:12], blob[12:], f"host:{host_id}".encode()).decode()
+
+    def check_key(self):
+        """Comprueba que la llave descifra las credenciales guardadas (evita arrancar con otra llave)."""
+        row = self.one("SELECT id, secret FROM hosts WHERE secret IS NOT NULL LIMIT 1")
+        if row is None:
+            return True
+        try:
+            self.unseal(row["id"], row["secret"])
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    def purge_recordings(self, days):
+        """Borra las grabaciones con más de `days` días. Devuelve cuántas borró."""
+        if days <= 0:
+            return 0
+        n = 0
+        for r in self.q("SELECT id, recording FROM sessions WHERE recording IS NOT NULL AND started < ?",
+                        time.time() - days * 86400):
+            try:
+                os.remove(os.path.join(self.data_dir, "recordings", os.path.basename(r["recording"])))
+            except FileNotFoundError:
+                pass
+            self.run("UPDATE sessions SET recording = NULL WHERE id = ?", r["id"])
+            n += 1
+        return n
 
     def q(self, sql, *args):
         with self.lock:

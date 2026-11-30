@@ -25,6 +25,8 @@ class Config:
     record: bool = field(default_factory=lambda: _bool("NEXO_RECORD", True))
     trust_proxy: bool = field(default_factory=lambda: _bool("NEXO_TRUST_PROXY", False))
     secure_cookie: str = field(default_factory=lambda: os.environ.get("NEXO_SECURE_COOKIE", "auto"))
+    # días que se guardan las grabaciones de terminal (0 = para siempre)
+    record_days: int = field(default_factory=lambda: int(os.environ.get("NEXO_RECORD_DAYS", "0") or 0))
 
     def __post_init__(self):
         if not self.public_ssh_port:
