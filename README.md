@@ -78,6 +78,8 @@ Nexo tiene dos piezas que puedes usar juntas o por separado:
   descifradas en disco.
 - 🏢 **Organizaciones**: te conectas a un Nexo Server y ves solo lo que te asignaron.
 - 📁 **Grupos en árbol**: subcarpetas dentro de cada grupo, que se mueven arrastrando su encabezado.
+- 📥 **Importa tus conexiones** de MobaXterm, mRemoteNG (con sus contraseñas), PuTTY/KiTTY, Remmina,
+  archivos `.rdp` y `~/.ssh/config`. **Exporta** a un archivo `.nexo` cifrado para llevarlas a otro equipo.
 - ⌨️ Paleta de comandos (`Ctrl+K`), grupos con iconos, 14 temas y colores de acento. `Ctrl+D` cierra la pestaña, como en cualquier terminal.
 
 ---
@@ -198,8 +200,11 @@ crear una **contraseña maestra**: cifra todo lo que guardes y **no se puede rec
 
 - **Uno por uno:** botón **+** del panel *Hosts*. Eliges protocolo (SSH o RDP), dirección, usuario,
   llave o contraseña, grupo e icono.
-- **Todos de una vez:** menú de ajustes → **Importar hosts de `~/.ssh/config`**. También importa tus
-  llaves.
+- **Todos de una vez:** menú de ajustes → **Importar conexiones…**. Trae tus hosts de MobaXterm
+  (`.mxtsessions`), mRemoteNG (`confCons.xml`), PuTTY/KiTTY, Remmina, archivos `.rdp`, `~/.ssh/config`
+  (con sus llaves) o un archivo `.nexo`. Quedan en una carpeta con el nombre de la app, con sus subcarpetas.
+- **Llevarlos a otro equipo:** menú de ajustes → **Exportar conexiones…** guarda todo (o una carpeta) en un
+  archivo `.nexo`, cifrado con la contraseña que elijas. Se abre en Nexo para Linux o Windows.
 
 <img src="docs/img/app-07-nuevo-host.png" alt="Nuevo host" width="720">
 

@@ -27,6 +27,7 @@ from .sidebar import GroupSection  # noqa: E402
 from . import themes as T  # noqa: E402
 from .asciibg import AsciiBackdrop  # noqa: E402
 from . import updates as U  # noqa: E402
+from . import importers as IM  # noqa: E402
 from .terminal import DRAG_HOST, DRAG_PANE, DRAG_TAB, SplitTab, TerminalPane  # noqa: E402
 from .widgets import AccentDot, ThemeCard  # noqa: E402
 from .vault import Vault, VaultError, blank_host  # noqa: E402
@@ -131,7 +132,8 @@ class Window(Gtk.ApplicationWindow):
         # derecha: tema, bloquear, menú
         menu = Gio.Menu()
         menu.append("Conectar a una organización…", "app.add-org")
-        menu.append("Importar hosts de ~/.ssh/config", "app.import-config")
+        menu.append("Importar conexiones…", "app.import-connections")
+        menu.append("Exportar conexiones…", "app.export-connections")
         menu.append("Cambiar contraseña maestra", "app.change-password")
         menu.append("Autobloqueo…", "app.autolock")
         look = Gio.Menu()
@@ -562,7 +564,7 @@ class Window(Gtk.ApplicationWindow):
         acts.set_margin_top(26)
         for icon, text, cb in (("plus", "Nuevo host", self.app.new_host),
                                ("org", "Conectar organización", self.app.add_org),
-                               ("import", "Importar ~/.ssh/config", self.app.import_config),
+                               ("import", "Importar conexiones", self.app.import_connections),
                                ("terminal", "Terminal local", self.app.open_local)):
             b = Gtk.Button()
             bx = Gtk.Box(spacing=8)
@@ -1157,6 +1159,8 @@ class NexoApp(Gtk.Application):
         I.install()
         for name, cb, accels in (
             ("import-config", self.import_config, []),
+            ("import-connections", self.import_connections, []),
+            ("export-connections", self.export_connections, []),
             ("change-password", self.change_password, []),
             ("lock", self.lock, ["<Control>l"]),
             ("about", self.about, []),
@@ -2399,6 +2403,145 @@ class NexoApp(Gtk.Application):
         self.vault.save()
         self._save_all()
         self.toast(f"Importados {len(added)} host(s)" + (f", {skipped} ya existían" if skipped else ""))
+
+    # --- importar de otras apps / exportar .nexo ---------------------------------------
+    _FILTERS = {
+        "mobaxterm": ("MobaXterm (.mxtsessions, MobaXterm.ini)", ["*.mxtsessions", "*.ini"]),
+        "mremoteng": ("mRemoteNG (confCons.xml)", ["*.xml"]),
+        "putty": ("Registro de PuTTY / KiTTY (.reg)", ["*.reg"]),
+        "remmina": ("Remmina (.remmina)", ["*.remmina"]),
+        "rdp": ("Escritorio remoto (.rdp)", ["*.rdp", "*.RDP"]),
+        "nexo": ("Nexo (.nexo)", ["*.nexo"]),
+    }
+
+    def _pick_import_files(self, kind):
+        multi = kind in ("remmina", "rdp")
+        title = "Elige " + ("los archivos" if multi else "el archivo") + " a importar"
+        d = Gtk.FileChooserNative.new(title, self.win, Gtk.FileChooserAction.OPEN, None, None)
+        d.set_select_multiple(multi)
+        d.set_current_folder(conn.REAL_HOME)
+        if kind in self._FILTERS:
+            label, pats = self._FILTERS[kind]
+            f = Gtk.FileFilter()
+            f.set_name(label)
+            for pat in pats:
+                f.add_pattern(pat)
+            d.add_filter(f)
+        allf = Gtk.FileFilter()
+        allf.set_name("Todos los archivos")
+        allf.add_pattern("*")
+        d.add_filter(allf)
+        ok = d.run() == Gtk.ResponseType.ACCEPT
+        paths = d.get_filenames() if ok else []
+        d.destroy()
+        return paths
+
+    def _import_key_loader(self, path):
+        if path.lower().endswith(".ppk"):
+            return None          # PuTTY: se convierte aparte (Llaves → Importar avisa cómo)
+        rec = D.load_key_file(self.win, path)
+        if not rec:
+            return None
+        same = next((k for k in self.vault.keys if k["fingerprint"] == rec["fingerprint"]), None)
+        return same or self.vault.upsert_key(rec)
+
+    def import_connections(self):
+        if not self.vault.unlocked:
+            return
+        try:
+            detected = IM.detect()
+        except Exception:  # noqa: BLE001 — detectar es solo una ayuda
+            detected = {}
+        kind = D.import_choice_dialog(self.win, detected)
+        if not kind:
+            return
+        if kind == "ssh-config":
+            return self.import_config()
+        paths = None
+        if kind == "file" or kind == "nexo" or kind not in detected:
+            paths = self._pick_import_files(kind)
+            if not paths:
+                return
+            if kind == "file":
+                try:
+                    kind = IM.guess_source(paths[0])
+                except OSError as e:
+                    return D.msg(self.win, "No se pudo leer el archivo", str(e))
+                if not kind:
+                    return D.msg(self.win, "No se reconoce el formato del archivo",
+                                 "Nexo importa de MobaXterm, mRemoteNG, PuTTY/KiTTY (.reg), Remmina, "
+                                 "archivos .rdp y archivos .nexo.")
+        if kind == "nexo":
+            return self._import_nexo(paths[0])
+        password = None
+        while True:
+            try:
+                entries, warn = IM.read_source(kind, paths, password)
+                break
+            except IM.NeedsPassword as e:
+                password = D.ask_text(self.win, "Contraseña del archivo",
+                                      ("Contraseña incorrecta. " if e.wrong else "") +
+                                      f"{e}. Escribe la contraseña maestra de {IM.SOURCES[kind]}:", secret=True)
+                if password is None:
+                    return
+            except (IM.ImportError_, OSError, KeyError, ValueError) as e:
+                return D.msg(self.win, f"No se pudo importar de {IM.SOURCES[kind]}", str(e))
+        if not entries:
+            return D.msg(self.win, "No hay conexiones SSH ni RDP para importar", "\n".join(warn),
+                         Gtk.MessageType.INFO)
+        added, skipped = IM.merge(self.vault, entries, IM.SOURCES[kind], self._import_key_loader)
+        self._save_all()
+        text = f"Importadas {added} conexión(es) de {IM.SOURCES[kind]}" + (f", {skipped} ya existían" if skipped else "")
+        if warn:
+            D.msg(self.win, text, "No se importaron:\n" + "\n".join(warn), Gtk.MessageType.INFO)
+        else:
+            self.toast(text)
+
+    def _import_nexo(self, path):
+        password = None
+        while True:
+            try:
+                data = IM.read_export(path, password)
+                break
+            except IM.NeedsPassword as e:
+                password = D.ask_text(self.win, "Archivo protegido",
+                                      "Contraseña incorrecta. Inténtalo de nuevo:" if e.wrong else
+                                      "Escribe la contraseña con la que se exportó el archivo:", secret=True)
+                if password is None:
+                    return
+            except (IM.ImportError_, OSError, KeyError, ValueError) as e:
+                return D.msg(self.win, "No se pudo importar el archivo", str(e))
+        added, skipped = IM.merge_export(self.vault, data)
+        self._save_all()
+        self.toast(f"Importadas {added} conexión(es)" + (f", {skipped} ya existían" if skipped else ""))
+
+    def export_connections(self):
+        if not self.vault.unlocked:
+            return
+        if not self.vault.hosts:
+            return self.toast("No tienes conexiones para exportar", error=True)
+        r = D.export_dialog(self.win, self.vault)
+        if not r:
+            return
+        group, with_secrets, password = r
+        d = Gtk.FileChooserNative.new("Guardar exportación", self.win, Gtk.FileChooserAction.SAVE, None, None)
+        d.set_do_overwrite_confirmation(True)
+        d.set_current_folder(conn.REAL_HOME)
+        base = "nexo-" + ("".join(c if c.isalnum() or c in "-_" else "-" for c in group) if group else "conexiones")
+        d.set_current_name(f"{base}-{time.strftime('%Y%m%d')}.nexo")
+        ok = d.run() == Gtk.ResponseType.ACCEPT
+        path = d.get_filename() if ok else None
+        d.destroy()
+        if not path:
+            return
+        if not path.lower().endswith(".nexo"):
+            path += ".nexo"
+        data = IM.export_data(self.vault, group, with_secrets)
+        try:
+            IM.write_export(path, data, password)
+        except (OSError, IM.ImportError_) as e:
+            return D.msg(self.win, "No se pudo guardar", str(e))
+        self.toast(f"Exportadas {len(data['hosts'])} conexión(es) a {os.path.basename(path)}")
 
     def change_password(self):
         pw = D.change_password_dialog(self.win)

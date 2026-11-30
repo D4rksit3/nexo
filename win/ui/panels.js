@@ -311,7 +311,9 @@ async function openSettings() {
     btn("Exportar copia cifrada…", { cls: "small", icon: "download", onClick: async () => {
       const r = await call("export_vault");
       if (r.ok) toast("Copia guardada en " + r.path); else if (!r.cancelled) toast(r.error, true);
-    } }));
+    } }),
+    btn("Exportar conexiones (.nexo)…", { cls: "small", icon: "box-arrow-up-right", onClick: exportConnections }),
+    btn("Importar conexiones…", { cls: "small", icon: "box-arrow-in-right", onClick: importConnections }));
 
   // Acerca de
   body.push(el("div", "section-label", "ACERCA DE"));

@@ -97,6 +97,61 @@ if IS_WINDOWS or os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY"):
     else:
         check("portapapeles ida y vuelta", set_ok and got == marker, repr(got))
 
+# --- importar de otras apps / exportar .nexo (sin ventana: el selector de archivos se simula) ---
+class _FakeWindow:
+    answer = None
+
+    def create_file_dialog(self, *a, **kw):
+        return self.answer
+
+
+api._window = _FakeWindow()
+IMP = os.path.join(TMP, "imp")
+os.makedirs(IMP)
+if IS_WINDOWS:
+    import winreg  # noqa: E402
+
+    kp = r"Software\SimonTatham\PuTTY\Sessions\Prueba%20Nexo"
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, kp) as k:
+        winreg.SetValueEx(k, "HostName", 0, winreg.REG_SZ, "deploy@203.0.113.77")
+        winreg.SetValueEx(k, "PortNumber", 0, winreg.REG_DWORD, 2222)
+        winreg.SetValueEx(k, "Protocol", 0, winreg.REG_SZ, "ssh")
+    try:
+        check("detecta PuTTY en el registro", "putty" in api.import_sources()["detected"])
+        r = api.import_connections("putty")
+        h = next((x for x in api._vault.hosts if x["host"] == "203.0.113.77"), None)
+        check("importa PuTTY del registro", r.get("ok") and h and h["user"] == "deploy" and h["port"] == 2222
+              and h["name"] == "Prueba Nexo" and h["group"] == "PuTTY", repr(r))
+    finally:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, kp)
+moba = os.path.join(IMP, "s.mxtsessions")
+with open(moba, "w", encoding="cp1252") as f:
+    f.write("[Bookmarks_1]\nSubRep=Clientes\\ACME\nImgNum=41\n"
+            "web=#109#0%10.20.0.1%22%root%%#MobaFont%10#0# #-1\n"
+            "escritorio=#91#4%10.20.0.2%3389%ACME\\admin%0#MobaFont%10#0# #-1\n")
+api._window.answer = (moba,)
+r = api.import_connections("file")
+check("importa MobaXterm (adivina el formato)", r.get("ok") and r["added"] == 2 and r["source"] == "MobaXterm", repr(r))
+w = next((x for x in api._vault.hosts if x["host"] == "10.20.0.2"), {})
+check("MobaXterm: RDP con dominio y carpetas", w.get("protocol") == "rdp" and w["rdp"]["domain"] == "ACME"
+      and api._vault.group_path(w["group"]) == "MobaXterm / Clientes / ACME", repr(w))
+out = os.path.join(IMP, "todo")
+api._window.answer = out
+check("exportar sin contraseña con secretos se rechaza", not api.export_connections(None, True, None)["ok"])
+r = api.export_connections(None, True, "exporta-123")
+check("exporta .nexo cifrado", r.get("ok") and os.path.exists(out + ".nexo")
+      and json.load(open(out + ".nexo"))["encrypted"], repr(r))
+n_before = len(api._vault.hosts)
+api._vault.data["hosts"], api._vault.data["groups"] = [], []
+api._window.answer = [out + ".nexo"]
+r = api.import_connections("nexo")
+check(".nexo pide contraseña", r.get("need_password") and not r.get("wrong"), repr(r))
+r = api.import_connections_password("mala-clave")
+check(".nexo contraseña mala", r.get("need_password") and r.get("wrong"), repr(r))
+r = api.import_connections_password("exporta-123")
+check(".nexo restaura todo", r.get("ok") and len(api._vault.hosts) == n_before
+      and any(x["host"] == "10.20.0.2" for x in api._vault.hosts), repr(r))
+
 api.lock()
 check("bloqueo", not api.info()["unlocked"])
 api._bridge.shutdown()

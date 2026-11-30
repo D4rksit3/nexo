@@ -818,3 +818,127 @@ def org_login_dialog(parent, url="", username="", title="Conectar a una organiza
                 continue
         d.destroy()
         return vals
+
+
+# --- importar / exportar conexiones ----------------------------------------------------------
+IMPORT_CHOICES = [
+    ("ssh-config", "~/.ssh/config", "Hosts de tu configuración de OpenSSH"),
+    ("mobaxterm", "MobaXterm", "Archivo .mxtsessions (Settings → Export sessions) o MobaXterm.ini"),
+    ("mremoteng", "mRemoteNG", "confCons.xml, con sus carpetas y contraseñas"),
+    ("putty", "PuTTY / KiTTY", "Archivo .reg exportado de sus sesiones"),
+    ("remmina", "Remmina", "Conexiones guardadas (.remmina)"),
+    ("rdp", "Archivos .rdp", "Conexión a Escritorio remoto de Windows"),
+    ("nexo", "Archivo de Nexo (.nexo)", "Exportado desde Nexo en este u otro equipo"),
+]
+
+
+def import_choice_dialog(parent, detected):
+    """Devuelve el origen elegido, "file" (adivinar por el archivo) o None."""
+    d = Gtk.Dialog(title="Importar conexiones", transient_for=parent, modal=True)
+    d.add_buttons("Cancelar", Gtk.ResponseType.CANCEL)
+    d.set_default_size(460, -1)
+    box = d.get_content_area()
+    box.set_border_width(14)
+    box.set_spacing(8)
+    box.add(Gtk.Label(label="¿Desde dónde traes tus conexiones? Se agregan en una carpeta con el nombre "
+                            "de la app y no se duplican las que ya tienes.", xalign=0, wrap=True, max_width_chars=56))
+    lb = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+    lb.get_style_context().add_class("frame")
+    chosen = {}
+    for key, title, sub in IMPORT_CHOICES:
+        row = Gtk.ListBoxRow()
+        row.key = key
+        v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin=8)
+        t = Gtk.Label(xalign=0)
+        t.set_markup(f"<b>{GLib_escape(title)}</b>" + ("  <small>✓ encontrado en este equipo</small>"
+                                                       if key in detected else ""))
+        s = Gtk.Label(label=sub, xalign=0, wrap=True)
+        s.get_style_context().add_class("dim-label")
+        v.add(t)
+        v.add(s)
+        row.add(v)
+        lb.add(row)
+    other = Gtk.ListBoxRow()
+    other.key = "file"
+    ol = Gtk.Label(label="Otro archivo… (Nexo reconoce el formato)", xalign=0, margin=8)
+    other.add(ol)
+    lb.add(other)
+
+    def act(_lb, row):
+        chosen["k"] = row.key
+        d.response(Gtk.ResponseType.OK)
+
+    lb.connect("row-activated", act)
+    box.add(lb)
+    d.show_all()
+    r = d.run()
+    d.destroy()
+    return chosen.get("k") if r == Gtk.ResponseType.OK else None
+
+
+def GLib_escape(s):
+    from gi.repository import GLib  # noqa: PLC0415
+
+    return GLib.markup_escape_text(s)
+
+
+def export_dialog(parent, vault):
+    """Devuelve (carpeta | None, incluir_secretos, contraseña | None) o None si cancela."""
+    d = Gtk.Dialog(title="Exportar conexiones", transient_for=parent, modal=True)
+    d.add_buttons("Cancelar", Gtk.ResponseType.CANCEL, "Exportar…", Gtk.ResponseType.OK)
+    d.set_default_response(Gtk.ResponseType.OK)
+    box = d.get_content_area()
+    box.set_border_width(14)
+    box.set_spacing(8)
+    box.add(Gtk.Label(label="Se guarda un archivo .nexo que puedes abrir en Nexo en otro equipo "
+                            "(Linux o Windows) con «Importar conexiones».", xalign=0, wrap=True, max_width_chars=56))
+    box.add(Gtk.Label(label="Qué exportar", xalign=0))
+    combo = Gtk.ComboBoxText()
+    combo.append("", f"Todas las conexiones ({len(vault.hosts)})")
+    for g, depth in vault.group_tree():
+        n = sum(1 for h in vault.hosts if (h.get("group") or "") in {g["name"], *vault.descendants(g["name"])})
+        combo.append(g["name"], "    " * depth + f"{g['name']} ({n})")
+    combo.set_active(0)
+    box.add(combo)
+    secrets_cb = Gtk.CheckButton(label="Incluir contraseñas y llaves privadas")
+    secrets_cb.set_active(True)
+    box.add(secrets_cb)
+    hint = Gtk.Label(xalign=0, wrap=True, max_width_chars=56)
+    hint.get_style_context().add_class("dim-label")
+    box.add(hint)
+    p1, p2 = secret_entry(), secret_entry()
+    p1.set_placeholder_text("Contraseña del archivo")
+    p2.set_placeholder_text("Repite la contraseña")
+    p2.set_activates_default(True)
+    box.add(p1)
+    box.add(p2)
+
+    def upd(*_):
+        if secrets_cb.get_active():
+            hint.set_text("El archivo va cifrado (AES-256) con la contraseña que pongas aquí; "
+                          "no tiene que ser la maestra. Sin ella no se puede abrir.")
+        else:
+            hint.set_text("Sin contraseñas ni llaves: la contraseña del archivo es opcional. "
+                          "Si la dejas vacía, el archivo queda legible (sirve para compartir la lista de servidores).")
+
+    secrets_cb.connect("toggled", upd)
+    upd()
+    d.show_all()
+    while True:
+        if d.run() != Gtk.ResponseType.OK:
+            d.destroy()
+            return None
+        pw = p1.get_text()
+        if pw != p2.get_text():
+            msg(d, "Las contraseñas no coinciden")
+            continue
+        if secrets_cb.get_active() and len(pw) < 8:
+            msg(d, "Pon una contraseña de al menos 8 caracteres",
+                "El archivo lleva contraseñas y llaves privadas: tiene que ir cifrado.")
+            continue
+        if pw and len(pw) < 8:
+            msg(d, "Usa al menos 8 caracteres o deja la contraseña vacía")
+            continue
+        res = (combo.get_active_id() or None, secrets_cb.get_active(), pw or None)
+        d.destroy()
+        return res

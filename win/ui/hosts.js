@@ -164,7 +164,7 @@ function renderHosts() {
     const e = el("div", "empty");
     e.append(el("p", null, "Todavía no hay hosts."),
       btn("Nuevo host", { cls: "primary small", icon: "plus-lg", onClick: () => editHost(null) }),
-      btn("Importar ~/.ssh/config", { cls: "small", onClick: importSshConfig }));
+      btn("Importar conexiones", { cls: "small", onClick: importConnections }));
     list.append(e);
     return;
   }
@@ -301,6 +301,97 @@ async function importSshConfig() {
   let msg = `Importados ${r.added} host(s)` + (r.skipped ? `, ${r.skipped} ya existían` : "");
   if (r.locked_keys && r.locked_keys.length) msg += `. Llaves con frase (impórtalas en Llaves): ${r.locked_keys.join(", ")}`;
   toast(msg);
+}
+
+const IMPORT_CHOICES = [
+  ["ssh-config", "~/.ssh/config", "Hosts de tu configuración de OpenSSH"],
+  ["mobaxterm", "MobaXterm", "Archivo .mxtsessions (Settings → Export sessions) o MobaXterm.ini"],
+  ["mremoteng", "mRemoteNG", "confCons.xml, con sus carpetas y contraseñas"],
+  ["putty", "PuTTY", "Sesiones guardadas (del registro de Windows o un archivo .reg)"],
+  ["kitty", "KiTTY", "Sesiones guardadas (del registro de Windows o un archivo .reg)"],
+  ["rdp", "Archivos .rdp", "Conexión a Escritorio remoto de Windows"],
+  ["remmina", "Remmina", "Conexiones guardadas (.remmina)"],
+  ["nexo", "Archivo de Nexo (.nexo)", "Exportado desde Nexo en este u otro equipo"],
+  ["file", "Otro archivo…", "Nexo reconoce el formato"],
+];
+
+async function importConnections() {
+  const src = await call("import_sources");
+  if (!src.ok) return toast(src.error, true);
+  let picked = null;
+  const list = el("div", "import-list");
+  for (const [key, title, sub] of IMPORT_CHOICES) {
+    const b = el("button", "import-choice");
+    b.type = "button";
+    const t = el("strong", null, title);
+    b.append(t);
+    if (src.detected.includes(key)) b.append(el("span", "found", " ✓ encontrado en este equipo"));
+    b.append(el("small", "muted", sub));
+    b.addEventListener("click", () => { picked = key; b.closest("form").requestSubmit(); });
+    list.append(b);
+  }
+  const kind = await modal({ title: "Importar conexiones", body: [list], ok: false, onOk: () => picked,
+    sub: "¿Desde dónde traes tus conexiones? Se agregan en una carpeta con el nombre de la app y no se duplican las que ya tienes." });
+  if (!kind) return;
+  if (kind === "ssh-config") return importSshConfig();
+  let r = await call("import_connections", kind);
+  while (r.need_password) {
+    const pw = await ask(r.wrong ? "Contraseña incorrecta" : "Archivo protegido",
+      kind === "nexo" ? "Contraseña con la que se exportó el archivo" : `Contraseña maestra de ${r.source}`,
+      "", { secret: true, sub: r.wrong ? "Inténtalo de nuevo." : r.error });
+    if (pw == null) return;
+    r = await call("import_connections_password", pw);
+  }
+  if (r.cancelled) return;
+  if (!r.ok) {
+    return r.warnings && r.warnings.length
+      ? modal({ title: r.error, body: r.warnings.map(w => el("p", "muted small", w)), cancel: false })
+      : toast(r.error, true);
+  }
+  await loadHosts();
+  let msg = `Importadas ${r.added} conexión(es) de ${r.source}` + (r.skipped ? `, ${r.skipped} ya existían` : "");
+  if (r.locked_keys && r.locked_keys.length) msg += `. Llaves con frase (impórtalas en Llaves): ${r.locked_keys.join(", ")}`;
+  if (r.warnings && r.warnings.length) {
+    await modal({ title: msg, sub: "No se importaron:", body: r.warnings.map(w => el("p", "muted small", w)), cancel: false });
+  } else toast(msg);
+}
+
+async function exportConnections() {
+  if (!HOSTS.some(h => !h.org)) return toast("No tienes conexiones para exportar", true);
+  const own = HOSTS.filter(h => !h.org);
+  const opts = [["", `Todas las conexiones (${own.length})`]];
+  for (const g of GROUPS) {
+    const names = [g.name, ...groupDescendants(g.name)];
+    const n = own.filter(h => names.includes(h.group || "")).length;
+    opts.push([g.name, "\u00a0\u00a0\u00a0\u00a0".repeat(g.depth || 0) + `${g.name} (${n})`]);
+  }
+  const what = select(opts, "");
+  const secrets = check("Incluir contraseñas y llaves privadas", true);
+  const hint = el("p", "muted small");
+  const p1 = input("", { type: "password", placeholder: "Contraseña del archivo" });
+  const p2 = input("", { type: "password", placeholder: "Repite la contraseña" });
+  const upd = () => {
+    hint.textContent = secrets.input.checked
+      ? "El archivo va cifrado (AES-256) con la contraseña que pongas aquí; no tiene que ser la maestra. Sin ella no se puede abrir."
+      : "Sin contraseñas ni llaves: la contraseña del archivo es opcional. Si la dejas vacía, el archivo queda legible (sirve para compartir la lista de servidores).";
+  };
+  secrets.input.addEventListener("change", upd);
+  upd();
+  const r = await modal({
+    title: "Exportar conexiones", ok: "Exportar…",
+    sub: "Se guarda un archivo .nexo que puedes abrir en Nexo en otro equipo (Windows o Linux) con «Importar conexiones».",
+    body: [field("Qué exportar", what), secrets, hint, p1, p2],
+    onOk: async () => {
+      if (p1.value !== p2.value) throw new Error("Las contraseñas no coinciden");
+      if (secrets.input.checked && p1.value.length < 8) throw new Error("Pon una contraseña de al menos 8 caracteres: el archivo lleva contraseñas y llaves");
+      if (p1.value && p1.value.length < 8) throw new Error("Usa al menos 8 caracteres o deja la contraseña vacía");
+      const x = await call("export_connections", what.value || null, secrets.input.checked, p1.value || null);
+      if (x.cancelled) return null;
+      if (!x.ok) throw new Error(x.error);
+      return x;
+    },
+  });
+  if (r && r.ok) toast(`Exportadas ${r.count} conexión(es) a ${r.path}`);
 }
 
 function renderHome() {
@@ -512,7 +603,8 @@ function initHosts() {
   $("#hosts-more").addEventListener("click", e => contextMenu(e, [
     { label: "Nuevo host", icon: "plus-lg", action: () => editHost(null), hint: "Ctrl+N" },
     { label: "Nuevo grupo", icon: "folder-plus", action: () => newGroup() },
-    { label: "Importar ~/.ssh/config", icon: "box-arrow-in-right", action: importSshConfig },
+    { label: "Importar conexiones…", icon: "box-arrow-in-right", action: importConnections },
+    { label: "Exportar conexiones…", icon: "box-arrow-up-right", action: exportConnections },
     "-",
     { label: "Plegar todos los grupos", icon: "chevron-right", action: () => { GROUPS.forEach(g => collapsed.add(g.name)); collapsed.add(""); renderHosts(); } },
     { label: "Desplegar todos", icon: "chevron-down", action: () => { collapsed.clear(); renderHosts(); } },

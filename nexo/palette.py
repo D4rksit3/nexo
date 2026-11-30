@@ -74,6 +74,8 @@ class CommandPalette(Gtk.Window):
             ("plus", "Nuevo host", "Ctrl+N", a.new_host),
             ("folder-plus", "Nuevo grupo", "", a.new_group),
             ("shield", "Conectar a una organización (Nexo Server)", "", a.add_org),
+            ("import", "Importar conexiones (MobaXterm, mRemoteNG, PuTTY, Remmina, .rdp, .nexo)", "", a.import_connections),
+            ("upload", "Exportar conexiones (.nexo)", "", a.export_connections),
             ("import", "Importar hosts de ~/.ssh/config", "", a.import_config),
             ("keys", "Generar llave SSH", "", a.generate_key),
             ("import", "Importar llave SSH desde archivo", "", a.import_key),

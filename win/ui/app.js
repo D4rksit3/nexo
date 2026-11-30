@@ -392,6 +392,8 @@ function paletteSource() {
     { label: "Túneles", icon: "arrow-left-right", run: () => showPanel("tunnels") },
     { label: "Organizaciones", icon: "building", run: () => showPanel("orgs") },
     { label: "Ajustes y temas", icon: "gear", run: openSettings },
+    { label: "Importar conexiones", sub: "MobaXterm, mRemoteNG, PuTTY, .rdp, .nexo", icon: "box-arrow-in-right", run: importConnections },
+    { label: "Exportar conexiones (.nexo)", icon: "box-arrow-up-right", run: exportConnections },
     { label: "Importar ~/.ssh/config", icon: "box-arrow-in-right", run: importSshConfig },
     { label: "Agrandar letra de las terminales", sub: "Ctrl +", icon: "zoom-in", run: () => termZoom(1) },
     { label: "Achicar letra de las terminales", sub: "Ctrl -", icon: "zoom-out", run: () => termZoom(-1) },
@@ -489,7 +491,7 @@ async function boot() {
   $("#rail-settings").addEventListener("click", openSettings);
   $("#home-local").addEventListener("click", openLocal);
   $("#home-new").addEventListener("click", () => editHost(null));
-  $("#home-import").addEventListener("click", importSshConfig);
+  $("#home-import").addEventListener("click", importConnections);
   $("#quick-form").addEventListener("submit", quickConnect);
   $("#rail-lock").addEventListener("click", lockNow);
   $$(".rail-btn[data-panel]").forEach(b => b.addEventListener("click", () => showPanel(b.dataset.panel, true)));

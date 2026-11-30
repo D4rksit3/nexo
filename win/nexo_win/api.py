@@ -77,6 +77,7 @@ class Api:
         self._ui = T.load_ui()
         self._lock = threading.Lock()
         self._pending_key = None  # llave leída que espera su frase de paso
+        self._pending_import = None  # (origen, archivos) que esperan la contraseña del archivo
 
     # --- eventos hacia la página --------------------------------------------------
     def _emit(self, kind, payload=None):
@@ -482,6 +483,124 @@ class Api:
         self._vault.group_list()
         self._vault.save()
         return {"ok": True, "added": len(added), "skipped": skipped, "locked_keys": locked_keys}
+
+    # --- importar de otras apps / exportar .nexo -------------------------------------------
+    _IMPORT_TYPES = {
+        "mobaxterm": ("MobaXterm (*.mxtsessions;*.ini)",),
+        "mremoteng": ("mRemoteNG (*.xml)",),
+        "putty": ("Registro de PuTTY / KiTTY (*.reg)",),
+        "kitty": ("Registro de KiTTY (*.reg)",),
+        "remmina": ("Remmina (*.remmina)",),
+        "rdp": ("Escritorio remoto (*.rdp)",),
+        "nexo": ("Nexo (*.nexo)",),
+    }
+
+    @needs_vault
+    def import_sources(self):
+        from nexo import importers as IM
+
+        try:
+            det = IM.detect()
+        except Exception:  # noqa: BLE001 — detectar es solo una ayuda
+            det = {}
+        return {"ok": True, "detected": sorted(det)}
+
+    @needs_vault
+    def import_connections(self, kind):
+        """kind: mobaxterm, mremoteng, putty, kitty, remmina, rdp, nexo o "file" (adivina por el
+        archivo). Usa lo detectado en el equipo o abre el selector de archivos."""
+        import webview
+
+        from nexo import importers as IM
+
+        self._pending_import = None
+        try:
+            detected = IM.detect()
+        except Exception:  # noqa: BLE001
+            detected = {}
+        paths = None
+        if kind in ("file", "nexo") or kind not in detected:
+            types = self._IMPORT_TYPES.get(kind, ()) + ("Todos los archivos (*.*)",)
+            r = self._window.create_file_dialog(webview.FileDialog.OPEN, directory=os.path.expanduser("~"),
+                                                allow_multiple=kind in ("remmina", "rdp"), file_types=types)
+            paths = [r] if isinstance(r, str) else list(r or [])
+            if not paths:
+                return {"ok": False, "cancelled": True}
+            if kind == "file":
+                kind = IM.guess_source(paths[0])
+                if not kind:
+                    return _fail("No se reconoce el formato del archivo. Nexo importa de MobaXterm, mRemoteNG, "
+                                 "PuTTY/KiTTY, Remmina, archivos .rdp y archivos .nexo.")
+        self._pending_import = (kind, paths)
+        return self.import_connections_password(None)
+
+    @needs_vault
+    def import_connections_password(self, password=None):
+        from nexo import importers as IM
+
+        if not self._pending_import:
+            return _fail("No hay ninguna importación pendiente")
+        kind, paths = self._pending_import
+        try:
+            if kind == "nexo":
+                added, skipped = IM.merge_export(self._vault, IM.read_export(paths[0], password or None))
+                self._pending_import = None
+                return {"ok": True, "added": added, "skipped": skipped, "source": "Nexo", "warnings": [],
+                        "locked_keys": []}
+            entries, warn = IM.read_source(kind, paths, password or None)
+        except IM.NeedsPassword as e:
+            return {"ok": False, "need_password": True, "wrong": e.wrong, "error": str(e),
+                    "source": IM.SOURCES.get(kind, kind)}
+        except IM.ImportError_ as e:
+            self._pending_import = None
+            return _fail(str(e))
+        self._pending_import = None
+        if not entries:
+            return {"ok": False, "error": "No hay conexiones SSH ni RDP para importar", "warnings": warn}
+        locked = []
+
+        def load_key(path):
+            if path.lower().endswith(".ppk"):
+                return None
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    rec = K.make_key_record(os.path.basename(path), K.load_private(f.read()))
+            except K.NeedsPassphrase:
+                locked.append(os.path.basename(path))
+                return None
+            except Exception:  # noqa: BLE001 — llave ilegible: el host queda con contraseña
+                return None
+            return self._add_key(rec)
+
+        added, skipped = IM.merge(self._vault, entries, IM.SOURCES[kind], load_key)
+        return {"ok": True, "added": added, "skipped": skipped, "source": IM.SOURCES[kind],
+                "warnings": warn, "locked_keys": locked}
+
+    @needs_vault
+    def export_connections(self, group=None, include_secrets=True, password=None):
+        import webview
+
+        from nexo import importers as IM
+
+        if not self._vault.hosts:
+            return _fail("No tienes conexiones para exportar")
+        password = password or None
+        if include_secrets and (not password or len(password) < 8):
+            return _fail("Pon una contraseña de al menos 8 caracteres: el archivo lleva contraseñas y llaves")
+        if password and len(password) < 8:
+            return _fail("Usa al menos 8 caracteres o deja la contraseña vacía")
+        base = "nexo-" + ("".join(c if c.isalnum() or c in "-_" else "-" for c in group) if group else "conexiones")
+        r = self._window.create_file_dialog(webview.FileDialog.SAVE, directory=os.path.expanduser("~"),
+                                            save_filename=f"{base}-{time.strftime('%Y%m%d')}.nexo",
+                                            file_types=("Nexo (*.nexo)",))
+        path = _first(r)
+        if not path:
+            return {"ok": False, "cancelled": True}
+        if not path.lower().endswith(".nexo"):
+            path += ".nexo"
+        data = IM.export_data(self._vault, group or None, bool(include_secrets))
+        IM.write_export(path, data, password)
+        return {"ok": True, "path": path, "count": len(data["hosts"])}
 
     # --- llaves ---------------------------------------------------------------------------
     @needs_vault
