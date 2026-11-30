@@ -35,6 +35,8 @@ try:
     from aardwolf.utils.rectconvert import rectconvert
     from asyauth.common.constants import asyauthSecret
     from asyauth.common.credentials.ntlm import NTLMCredential
+    from aardwolf.protocol.x224.constants import NEG_FLAGS, SUPP_PROTOCOLS
+    from . import rcg
     IMPORT_ERROR = None
 except Exception as e:  # noqa: BLE001
     IMPORT_ERROR = e
@@ -69,6 +71,8 @@ def explain(exc):
     """Excepción de la conexión → (tipo, texto). tipo "auth" permite reintentar."""
     from . import conn  # textos compartidos con la ruta FreeRDP
     msg = str(exc)
+    if type(exc).__name__ == "RcgError":
+        return "fatal", "Remote Credential Guard: " + msg
     code = None
     if "Code:" in msg:
         try:
@@ -205,7 +209,8 @@ class RdpEngine:
     """
 
     def __init__(self, host, port, user, domain, password, width, height, *,
-                 clipboard=True, share_home=None, layout=None, callbacks=None):
+                 clipboard=True, share_home=None, layout=None, callbacks=None,
+                 remote_guard=None):
         if IMPORT_ERROR is not None:
             raise RuntimeError(f"El motor RDP no está disponible: {IMPORT_ERROR}")
         self.host, self.port = host, int(port)
@@ -215,6 +220,9 @@ class RdpEngine:
         self.share_home = share_home
         self.layout = layout or keyboard_layout()
         self.cb = callbacks or {}
+        # Remote Credential Guard: dict con server (nombre completo), realm, kdc y, para pedir
+        # los tickets, password o ccache. Ver nexo/rcg.py.
+        self.remote_guard = remote_guard
         self.lock = threading.Lock()
         self.fb = None              # bytearray BGRX de width*height*4
         self.stride = 0
@@ -283,7 +291,18 @@ class RdpEngine:
                                autologon_confirm=False)
             cred = NTLMCredential(secret=self.password, username=self.user,
                                   domain=self.domain or "", stype=asyauthSecret.PASSWORD)
+            auth = None
+            if self.remote_guard:
+                auth = await self._remote_guard_auth()
+                settings.vchannels[rcg.RDPEAR_CHANNEL] = rcg.make_channel(auth)
             self._conn = RDPConnection(target, cred, settings)
+            if auth is not None:
+                # Kerberos en CredSSP + TSRemoteGuardCreds, y la marca que le pide al servidor
+                # el modo de autenticación redirigida. Sin RDP clásico: exige NLA.
+                self._conn.authapi = auth
+                self._conn.client_x224_flags = NEG_FLAGS.REDIRECTED_AUTHENTICATION_MODE_REQUIRED
+                self._conn.client_x224_supported_protocols = (
+                    SUPP_PROTOCOLS.SSL | SUPP_PROTOCOLS.HYBRID | SUPP_PROTOCOLS.HYBRID_EX)
             self._new_fb(self.width, self.height)
             _, err = await asyncio.wait_for(self._conn.connect(), 45)
             if err is not None:
@@ -308,6 +327,13 @@ class RdpEngine:
             if kind is None and not self.connected and text is None:
                 kind, text = "fatal", "La conexión terminó antes de mostrar el escritorio."
             self._emit("on_closed", kind, text)
+
+    async def _remote_guard_auth(self):
+        g = self.remote_guard
+        tickets = await asyncio.wait_for(rcg.get_tickets(
+            self.user, g["realm"], g["kdc"], g["server"],
+            password=g.get("password") or None, ccache=g.get("ccache")), 30)
+        return rcg.RemoteGuardAuth(tickets)
 
     async def _terminate(self):
         self.closed = True

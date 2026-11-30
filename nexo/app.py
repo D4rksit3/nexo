@@ -2097,15 +2097,23 @@ class NexoApp(Gtk.Application):
 
     def open_rdp(self, host, creds=None, problem=""):
         host = copy.deepcopy(host)
+        from .rdpview import RdpTab, native_enabled
         guard = bool((host.get("rdp") or {}).get("remote_guard"))
+        native = native_enabled()
         if guard:
-            # Remote Credential Guard: sin contraseña (Kerberos) y por FreeRDP 3, porque el
-            # motor nativo no lo implementa.
-            why = conn.remote_guard_problem(host)
+            # Remote Credential Guard: la contraseña no llega al servidor. El motor nativo pide
+            # los tickets Kerberos él mismo (con la contraseña guardada o el caché de kinit);
+            # sin motor nativo se usa FreeRDP 3 con el ticket de kinit.
+            why = conn.native_guard_problem(host) if native else conn.remote_guard_problem(host)
             if why:
                 D.rdp_error_dialog(self.win, f"RDP {host['name']}: Remote Credential Guard", why)
                 return
-            creds = {}
+            from . import rcg
+            if not native or host.get("password") or rcg.default_ccache():
+                creds = {}
+            elif not problem:
+                problem = ("Remote Credential Guard: la contraseña del dominio solo se usa en "
+                           "este equipo para pedir los tickets Kerberos; no se envía al servidor.")
         if creds is None and not host.get("password"):
             # Sin contraseña guardada FreeRDP mandaría una vacía y el servidor la rechaza.
             creds = D.rdp_credentials_dialog(self.win, host, problem)
@@ -2116,8 +2124,7 @@ class NexoApp(Gtk.Application):
             host["password"] = creds["password"]
             host.setdefault("rdp", {})["domain"] = creds["domain"]
 
-        from .rdpview import RdpTab, native_enabled
-        if native_enabled() and not guard:
+        if native:
             tab = RdpTab(self, host, creds if creds and creds.get("save") else None)
             self.win.add_tab(tab, host["name"], I.icon_name(I.host_icon(host)))
             return

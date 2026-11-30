@@ -245,9 +245,18 @@ class RdpTab(Gtk.Box):
             "on_clipboard": lambda t: ui(self._on_remote_clip, t),
             "on_closed": lambda k, t: ui(self._closed, k, t),
         }
+        guard = None
+        if o.get("remote_guard"):
+            # El nombre real del servidor (aunque se llegue por un túnel) es el del ticket.
+            server = str(self.host.get("host") or "").strip()
+            realm = R.rcg.realm_for(user, domain, server)
+            guard = {"server": server, "realm": realm, "kdc": o.get("kdc") or realm.lower(),
+                     "password": self.host.get("password") or "",
+                     "ccache": R.rcg.default_ccache()}
         self.engine = R.RdpEngine(self._via[0], self._via[1], user, domain,
                                   self.host.get("password") or "", w, h,
-                                  clipboard=o.get("clipboard", True), share_home=share, callbacks=cb)
+                                  clipboard=o.get("clipboard", True), share_home=share, callbacks=cb,
+                                  remote_guard=guard)
         self.engine.start()
         return False
 

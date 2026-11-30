@@ -270,14 +270,26 @@ class HostDialog(Gtk.Dialog):
             "La contraseña nunca viaja al servidor: entra con tu ticket Kerberos del dominio "
             "y el servidor pide credenciales a este equipo solo mientras dura la sesión.")
         r = self._row(rg, r, "Remote Credential Guard", self.sw_guard)
+        self.e_kdc = Gtk.Entry(text=o.get("kdc") or "",
+                               placeholder_text="opcional, ej. dc01.empresa.local o su IP")
+        self.e_kdc.set_tooltip_text(
+            "Controlador de dominio al que se piden los tickets Kerberos. Si se deja vacío se "
+            "usa el nombre del dominio, que en una red con Active Directory apunta a los DC.")
+        r = self._row(rg, r, "Controlador de dominio", self.e_kdc)
         guard_help = Gtk.Label(xalign=0, wrap=True, max_width_chars=52)
         guard_help.set_markup(
-            "<small>Requiere: equipo con ticket Kerberos del dominio (<tt>kinit usuario@DOMINIO</tt>), "
-            "el <b>nombre</b> del servidor (no la IP) y Windows 10 1607 / Server 2016 o superior. "
-            "Usa FreeRDP 3 en una ventana aparte; no se guarda ni se envía la contraseña.</small>")
+            "<small>Requiere el <b>nombre</b> del servidor (no la IP), un usuario del dominio "
+            "(<tt>usuario@empresa.local</tt>) y Windows 10 1607 / Server 2016 o superior. La "
+            "contraseña solo se usa en este equipo para pedir los tickets; al servidor no llega. "
+            "Sin contraseña guardada se usa el ticket de <tt>kinit</tt>, si lo hay.</small>")
         guard_help.get_style_context().add_class("dim-label")
         rg.attach(guard_help, 1, r, 1, 1)
         r += 1
+
+        def guard_toggled(*_):
+            self.e_kdc.set_sensitive(self.sw_guard.get_active())
+        self.sw_guard.connect("notify::active", guard_toggled)
+        guard_toggled()
         self.rdp_page = self._wrap(rg)
         nb.append_page(self.rdp_page, Gtk.Label(label="RDP"))
 
@@ -443,6 +455,7 @@ class HostDialog(Gtk.Dialog):
             "clipboard": self.sw_clip.get_active(),
             "share_home": self.sw_home.get_active(),
             "remote_guard": self.sw_guard.get_active(),
+            "kdc": self.e_kdc.get_text().strip(),
         }
         buf = self.notes.get_buffer()
         h["notes"] = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)

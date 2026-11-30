@@ -343,12 +343,34 @@ def rdp_binary():
 _RG_SUPPORT = {}
 
 
+def native_guard_problem(host):
+    """Remote Credential Guard con el motor nativo: None si están los datos, o qué falta."""
+    from . import rcg
+    name = str(host.get("host") or "").strip("[]")
+    try:
+        ipaddress.ip_address(name)
+        return ("Remote Credential Guard usa Kerberos, que no emite tickets para una IP: pon en el "
+                "host el nombre completo del servidor (ej. srv01.empresa.local).")
+    except ValueError:
+        pass
+    o = host.get("rdp") or {}
+    user, domain = host.get("user") or "", o.get("domain") or ""
+    if "\\" in user and not domain:
+        domain, user = user.split("\\", 1)
+    if not user:
+        return "Falta el usuario del dominio (ej. usuario@empresa.local)."
+    if not rcg.realm_for(user, domain, name):
+        return ("No se sabe a qué dominio pedir los tickets. Escribe el usuario como "
+                "usuario@empresa.local, el dominio completo (empresa.local) o el nombre completo "
+                "del servidor.")
+    return None
+
+
 def remote_guard_problem(host=None):
     """Remote Credential Guard: None si se puede usar, o un texto que explica qué falta.
 
-    Con Remote Credential Guard la contraseña nunca viaja al servidor: el servidor pide los
-    tickets Kerberos a este equipo cuando los necesita. Por eso exige FreeRDP 3 (el motor
-    nativo no lo implementa) y un ticket Kerberos vigente del dominio (kinit).
+    Solo para la ruta FreeRDP (cuando el motor nativo no está disponible; el nativo lo hace
+    solo, ver nexo/rcg.py): exige FreeRDP 3 con +remoteGuard y un ticket vigente de kinit.
     """
     if host is not None:
         try:

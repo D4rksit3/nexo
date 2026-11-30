@@ -410,6 +410,7 @@ def blank_host():
             "clipboard": True,
             "share_home": False,
             "remote_guard": False,
+            "kdc": "",
         },
         "icon": None,
         "db": {"database": "", "readonly": False, "tls": False},
