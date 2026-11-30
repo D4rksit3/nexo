@@ -11,7 +11,11 @@
 
 <p align="center">
   <a href="https://snapcraft.io/nexo">
-    <img alt="Disponible en la Snap Store" src="https://snapcraft.io/static/images/badges/es/snap-store-black.svg">
+    <img alt="Disponible en la Snap Store" src="https://snapcraft.io/static/images/badges/es/snap-store-black.svg" height="56">
+  </a>
+  &nbsp;
+  <a href="https://apps.microsoft.com/detail/9pdvlkh7q281?mode=direct">
+    <img alt="Obtener en Microsoft Store" src="https://get.microsoft.com/images/es%20dark.svg" height="56">
   </a>
 </p>
 
