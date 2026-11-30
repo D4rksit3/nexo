@@ -206,8 +206,8 @@ class GatewayServer(asyncssh.SSHServer):
 
     def get_kbdint_challenge(self, username, lang, submethods):
         _, host = self._parse(username)
-        return ("Nexo", f"Acceso a {host or '?'} a través de Nexo", "",
-                [("Contraseña: ", False), ("Código 2FA: ", True)])
+        return ("Nexo", f"Acceso a / Access to {host or '?'} (Nexo)", "",
+                [("Contraseña / Password: ", False), ("Código 2FA / 2FA code: ", True)])
 
     def validate_kbdint_response(self, username, responses):
         if _too_many_fails(self.ip) or len(responses) != 2:
@@ -248,7 +248,8 @@ class GatewayServer(asyncssh.SSHServer):
             h = self.host
             if not h["secret"] or not h["username"]:
                 raise asyncssh.DisconnectError(asyncssh.DISC_NO_MORE_AUTH_METHODS_AVAILABLE,
-                                               "el host aún no tiene credencial; el administrador debe cargarla")
+                                               "el host aún no tiene credencial; el administrador debe cargarla"
+                                               " / the host has no credential yet; an administrator must add it")
             secret = self.store.unseal(h["id"], h["secret"])
             kw = dict(host=h["address"], port=h["port"], username=h["username"], known_hosts=None,
                       connect_timeout=15, keepalive_interval=30)
@@ -266,7 +267,8 @@ class GatewayServer(asyncssh.SSHServer):
                 self.store.audit("sistema", "ssh.llave_distinta",
                                  f"{h['name']}: esperada {h['host_key']}, recibida {fp}", self.ip)
                 raise asyncssh.DisconnectError(asyncssh.DISC_HOST_KEY_NOT_VERIFIABLE,
-                                               "La llave del servidor destino cambió; el administrador debe revisarla")
+                                               "La llave del servidor destino cambió; el administrador debe revisarla"
+                                               " / the target server key changed; an administrator must review it")
             if not h["host_key"]:
                 self.store.run("UPDATE hosts SET host_key = ? WHERE id = ?", fp, h["id"])
             self.target = conn
@@ -316,13 +318,14 @@ class GatewayServer(asyncssh.SSHServer):
         sub = process.subsystem
         if sub:
             if sub != "sftp" or not self.perms.get("sftp"):
-                process.stderr.write(b"Nexo: no tienes permiso de SFTP en este host\r\n")
+                process.stderr.write(b"Nexo: no tienes permiso de SFTP en este host / no SFTP permission on this host\r\n")
                 process.exit(1)
                 return
             await self._relay(process, kind="sftp", subsystem="sftp")
             return
         if not self.perms.get("shell"):
-            process.stderr.write(b"Nexo: no tienes permiso de terminal en este host (solo SFTP/tuneles)\r\n")
+            process.stderr.write(b"Nexo: no tienes permiso de terminal en este host (solo SFTP/tuneles)"
+                                 b" / no terminal permission on this host (SFTP/tunnels only)\r\n")
             process.exit(1)
             return
         if process.command:
@@ -335,7 +338,7 @@ class GatewayServer(asyncssh.SSHServer):
             tconn = await self.target_conn()
         except Exception as e:  # noqa: BLE001
             msg = getattr(e, "reason", None) or str(e)
-            process.stderr.write(f"\r\nNexo: no se pudo conectar a {self.host['name']}: {msg}\r\n".encode())
+            process.stderr.write(f"\r\nNexo: no se pudo conectar a / could not connect to {self.host['name']}: {msg}\r\n".encode())
             process.exit(255)
             return
         term = process.get_terminal_type()

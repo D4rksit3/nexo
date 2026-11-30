@@ -299,7 +299,7 @@ curl -fsSLO https://raw.githubusercontent.com/D4rksit3/nexo/main/server/docker-c
 Primero genera la **llave maestra**, la que cifra las credenciales de tus servidores:
 
 ```bash
-docker run --rm ghcr.io/d4rksit3/nexo-server:1.1.0 python -m nexo_server gen-key
+docker run --rm ghcr.io/d4rksit3/nexo-server:1.1.1 python -m nexo_server gen-key
 ```
 
 Guárdala en tu gestor de contraseñas, **fuera** del servidor: sin ella las credenciales no se pueden
@@ -367,6 +367,9 @@ El **puerto `2222`** (puerta SSH) se expone directo, sin proxy HTTP. Ábrelo sol
 conectarse, idealmente por VPN o con una lista de IPs permitidas en el firewall.
 
 ### Paso 6 — Primer ingreso del administrador
+
+El panel está en **español e inglés**: toma el idioma del navegador y se cambia con el selector
+**ES · EN**.
 
 1. Abre `https://nexo.acme.com` y entra con `admin` y la contraseña temporal.
 

@@ -3,6 +3,14 @@
 Las versiones del servidor se publican como imagen en `ghcr.io/d4rksit3/nexo-server` a partir de las
 etiquetas `server-vX.Y.Z`.
 
+## 1.1.1 (2026-11-30)
+
+- Panel en **inglés y español**: se elige solo según el idioma del navegador, y se puede cambiar con
+  el selector ES · EN (queda guardado en una cookie). La invitación a usuarios nuevos sale en el
+  idioma del panel
+- Los mensajes de la puerta SSH que ven los clientes `ssh` (contraseña, 2FA, permisos) van en ambos
+  idiomas
+
 ## 1.1.0 (2026-11-30)
 
 - Imagen publicada en GHCR para amd64 y arm64. Corre con cualquier uid (por ejemplo 568, el de TrueNAS)

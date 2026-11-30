@@ -1,11 +1,11 @@
 # Nexo Server: puerta SSH + panel de administración.
-# 1) Genera una llave maestra:  docker run --rm ghcr.io/d4rksit3/nexo-server:1.1.0 python -m nexo_server gen-key
+# 1) Genera una llave maestra:  docker run --rm ghcr.io/d4rksit3/nexo-server:1.1.1 python -m nexo_server gen-key
 #    y guárdala FUERA de este servidor (sin ella no se pueden descifrar las credenciales de los hosts).
 # 2) Cambia los valores de "environment".  3) docker compose up -d
 # 4) docker compose logs nexo   -> ahí aparece la contraseña temporal del primer administrador.
 services:
   nexo:
-    image: ghcr.io/d4rksit3/nexo-server:1.1.0
+    image: ghcr.io/d4rksit3/nexo-server:1.1.1
     # para compilarla desde el código (raíz del repo):
     # build: { context: .., dockerfile: server/Dockerfile }
     container_name: nexo-server
