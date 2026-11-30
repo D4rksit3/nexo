@@ -4,7 +4,10 @@ name: Nexo Server (imagen Docker)
 # Al empujar una etiqueta server-vX.Y.Z la publica en ghcr.io/<dueño>/nexo-server
 # con las etiquetas X.Y.Z, X.Y y latest (amd64 y arm64).
 on:
+  # Con «tags» solo, GitHub deja de correrlo en los push a ramas: por eso va también «branches».
+  # (En las etiquetas no aplica el filtro de rutas: siempre corre.)
   push:
+    branches: ["**"]
     paths: ["server/**", "nexo/importers.py", ".github/workflows/nexo-server.yml"]
     tags: ["server-v*"]
   pull_request:
