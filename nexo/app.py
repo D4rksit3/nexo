@@ -680,13 +680,26 @@ class Window(Gtk.ApplicationWindow):
             c.destroy()
         self.sections = []
         v = self.app.vault
-        groups = list(v.group_list())
-        groups.append({"name": "", "icon": "box", "collapsed": self.app.ui.get("ungrouped_collapsed", False)})
-        for g in groups:
-            hosts = [h for h in v.hosts if (h.get("group") or "") == g["name"]]
-            if not g["name"] and not hosts:
-                continue
-            sec = GroupSection(self, g, hosts)
+        by_group = {}
+        for h in v.hosts:
+            by_group.setdefault(h.get("group") or "", []).append(h)
+
+        def build(g, depth):
+            """Sección de una carpeta con sus subcarpetas adentro (árbol)."""
+            name = g["name"]
+            total = len(by_group.get(name, [])) + sum(len(by_group.get(n, [])) for n in v.descendants(name))
+            sec = GroupSection(self, g, by_group.get(name, []), depth=depth, total=total)
+            self.sections.append(sec)
+            for c in v.children(name):
+                sec.add_child(build(c, depth + 1))
+            return sec
+
+        for g in v.children(""):
+            self.groups_box.pack_start(build(g, 0), False, False, 0)
+        loose = by_group.get("", [])
+        if loose:
+            g = {"name": "", "icon": "box", "collapsed": self.app.ui.get("ungrouped_collapsed", False)}
+            sec = GroupSection(self, g, loose)
             self.sections.append(sec)
             self.groups_box.pack_start(sec, False, False, 0)
         for org in v.orgs:
@@ -1706,18 +1719,21 @@ class NexoApp(Gtk.Application):
         self.win.reload_hosts()
 
     # --- grupos ------------------------------------------------------------
-    def new_group(self):
+    def new_group(self, parent=None):
         if not self.vault.unlocked:
             return
-        res = D.group_dialog(self.win)
+        title = f"Nueva subcarpeta en «{parent}»" if parent else "Nuevo grupo"
+        res = D.group_dialog(self.win, title=title)
         if res:
             try:
-                self.vault.add_group(*res)
+                self.vault.add_group(*res, parent=parent or "")
             except VaultError as e:
                 D.msg(self.win, str(e))
                 return
             self.win.reload_hosts()
-            self.toast(f"Grupo «{res[0]}» creado — arrastra hosts a su encabezado")
+            where = f"Subcarpeta «{self.vault.group_path(res[0])}»" if parent else f"Grupo «{res[0]}»"
+            self.toast(f"{where} creada — arrastra hosts a su encabezado" if parent
+                       else f"{where} creado — arrastra hosts a su encabezado")
 
     def edit_group(self, name):
         g = self.vault.group(name)
@@ -1733,8 +1749,17 @@ class NexoApp(Gtk.Application):
             self._save_all()
 
     def delete_group(self, name):
+        g = self.vault.group(name) or {}
+        up = g.get("parent") or ""
+        dest = f"«{up}»" if up else "«Sin grupo»"
         n = sum(1 for h in self.vault.hosts if (h.get("group") or "") == name)
-        extra = f"Sus {n} host(s) pasan a «Sin grupo»; no se borran." if n else "El grupo está vacío."
+        subs = len(self.vault.children(name))
+        parts = []
+        if n:
+            parts.append(f"sus {n} host(s) pasan a {dest}" if up else f"sus {n} host(s) pasan a «Sin grupo»")
+        if subs:
+            parts.append(f"sus {subs} subcarpeta(s) suben a {dest if up else 'la raíz'}")
+        extra = ("Nada se borra: " + " y ".join(parts) + ".") if parts else "El grupo está vacío."
         if D.confirm(self.win, f"¿Eliminar el grupo «{name}»?", extra):
             self.vault.delete_group(name)
             self._save_all()
@@ -1743,11 +1768,22 @@ class NexoApp(Gtk.Application):
         self.vault.move_group(name, delta)
         self.win.reload_hosts()
 
+    def move_group_into(self, name, parent):
+        """Mueve la carpeta «name» dentro de «parent» ("" = raíz)."""
+        try:
+            changed = self.vault.set_group_parent(name, parent)
+        except VaultError as e:
+            self.toast(str(e), error=True)
+            return
+        if changed:
+            self.win.reload_hosts()
+            self.toast(f"«{name}» movida a {('«' + self.vault.group_path(parent) + '»') if parent else 'la raíz'}")
+
     def move_host_to_group(self, host_id, name):
         h = self.vault.host(host_id)
         if h and self.vault.set_host_group(host_id, name):
             self.win.reload_hosts()
-            self.toast(f"«{h['name']}» movido a {name or 'Sin grupo'}")
+            self.toast(f"«{h['name']}» movido a {self.vault.group_path(name) if name else 'Sin grupo'}")
 
     def connect_group(self, name):
         hosts = sorted((h for h in self.vault.hosts if (h.get("group") or "") == name and h["protocol"] == "ssh"),
@@ -2061,6 +2097,15 @@ class NexoApp(Gtk.Application):
 
     def open_rdp(self, host, creds=None, problem=""):
         host = copy.deepcopy(host)
+        guard = bool((host.get("rdp") or {}).get("remote_guard"))
+        if guard:
+            # Remote Credential Guard: sin contraseña (Kerberos) y por FreeRDP 3, porque el
+            # motor nativo no lo implementa.
+            why = conn.remote_guard_problem(host)
+            if why:
+                D.rdp_error_dialog(self.win, f"RDP {host['name']}: Remote Credential Guard", why)
+                return
+            creds = {}
         if creds is None and not host.get("password"):
             # Sin contraseña guardada FreeRDP mandaría una vacía y el servidor la rechaza.
             creds = D.rdp_credentials_dialog(self.win, host, problem)
@@ -2072,7 +2117,7 @@ class NexoApp(Gtk.Application):
             host.setdefault("rdp", {})["domain"] = creds["domain"]
 
         from .rdpview import RdpTab, native_enabled
-        if native_enabled():
+        if native_enabled() and not guard:
             tab = RdpTab(self, host, creds if creds and creds.get("save") else None)
             self.win.add_tab(tab, host["name"], I.icon_name(I.host_icon(host)))
             return

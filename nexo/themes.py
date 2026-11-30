@@ -309,6 +309,8 @@ row:hover .nx-row-actions, row:selected .nx-row-actions, .enlace-group-header:ho
 
 .enlace-group-header { margin: 12px 8px 2px 8px; border-radius: 6px; padding: 0 2px; }
 .enlace-group-header:hover { background-color: alpha(@fg, 0.03); }
+.enlace-group-header.nx-subgroup { margin-top: 2px; }
+.enlace-group-header.nx-subgroup .enlace-group-title { font-weight: 500; letter-spacing: 0.2px; font-size: 11.5px; }
 .enlace-group-title { font-size: 10.5px; font-weight: 600; letter-spacing: 0.9px; color: @dim; }
 .enlace-count { font-size: 10px; color: @dim; background: alpha(@fg, 0.06); border-radius: 9px; padding: 0 6px; }
 

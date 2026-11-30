@@ -250,9 +250,11 @@ class Vault:
     def hosts_using_key(self, key_id):
         return [h for h in self.hosts if h.get("key") == key_id]
 
-    # --- grupos -----------------------------------------------------------
+    # --- grupos (en árbol: cada grupo puede tener "parent", el nombre de su carpeta madre) ---
     def group_list(self):
-        """Grupos en el orden del usuario; agrega los que existan solo en algún host."""
+        """Grupos en el orden del usuario; agrega los que existan solo en algún host.
+
+        Un "parent" que no exista o que forme un ciclo se trata como raíz."""
         groups = self.data["groups"]
         names = {g["name"] for g in groups}
         for h in self.hosts:
@@ -260,18 +262,53 @@ class Vault:
             if n and n not in names:
                 groups.append({"name": n, "icon": "folder", "collapsed": False})
                 names.add(n)
+        by = {g["name"]: g for g in groups}
+        for g in groups:
+            seen, p = {g["name"]}, g.get("parent") or ""
+            while p:
+                if p not in by or p in seen:
+                    g["parent"] = ""
+                    break
+                seen.add(p)
+                p = by[p].get("parent") or ""
         return groups
 
     def groups(self):
-        return [g["name"] for g in self.group_list()]
+        """Nombres en orden de árbol (cada carpeta seguida de sus subcarpetas)."""
+        return [g["name"] for g, _d in self.group_tree()]
 
     def group(self, name):
         return next((g for g in self.group_list() if g["name"] == name), None)
 
-    def add_group(self, name, icon="folder"):
+    def children(self, name):
+        return [g for g in self.group_list() if (g.get("parent") or "") == (name or "")]
+
+    def group_tree(self, root="", depth=0):
+        """[(grupo, profundidad)] recorriendo el árbol en orden."""
+        out = []
+        for g in self.children(root):
+            out.append((g, depth))
+            out.extend(self.group_tree(g["name"], depth + 1))
+        return out
+
+    def descendants(self, name):
+        return [g["name"] for g, _d in self.group_tree(name)]
+
+    def group_path(self, name):
+        parts, g = [], self.group(name)
+        while g is not None:
+            parts.insert(0, g["name"])
+            g = self.group(g.get("parent") or "") if g.get("parent") else None
+        return " / ".join(parts)
+
+    def add_group(self, name, icon="folder", parent=""):
         if self.group(name):
             raise VaultError(f"Ya existe el grupo «{name}»")
-        self.data["groups"].append({"name": name, "icon": icon, "collapsed": False})
+        if parent and not self.group(parent):
+            raise VaultError(f"No existe la carpeta «{parent}»")
+        self.data["groups"].append({"name": name, "icon": icon, "collapsed": False, "parent": parent or ""})
+        if parent:
+            self.group(parent)["collapsed"] = False      # para que se vea la subcarpeta nueva
         self.save()
 
     def update_group(self, old_name, name, icon):
@@ -281,24 +318,58 @@ class Vault:
         if name != old_name and self.group(name):
             raise VaultError(f"Ya existe el grupo «{name}»")
         g["name"], g["icon"] = name, icon
+        for c in self.data["groups"]:
+            if (c.get("parent") or "") == old_name:
+                c["parent"] = name
         for h in self.hosts:
             if (h.get("group") or "") == old_name:
                 h["group"] = name
         self.save()
 
     def delete_group(self, name):
-        self.data["groups"] = [g for g in self.group_list() if g["name"] != name]
+        """Sus hosts y subcarpetas suben a la carpeta madre (o a la raíz)."""
+        g = self.group(name)
+        if g is None:
+            return
+        up = g.get("parent") or ""
+        self.data["groups"] = [x for x in self.group_list() if x["name"] != name]
+        for c in self.data["groups"]:
+            if (c.get("parent") or "") == name:
+                c["parent"] = up
         for h in self.hosts:
             if (h.get("group") or "") == name:
-                h["group"] = ""
+                h["group"] = up
         self.save()
 
+    def set_group_parent(self, name, parent):
+        """Mueve una carpeta dentro de otra ("" = raíz). Devuelve True si cambió."""
+        g = self.group(name)
+        parent = parent or ""
+        if g is None or (g.get("parent") or "") == parent:
+            return False
+        if parent == name or parent in self.descendants(name):
+            raise VaultError("No se puede mover una carpeta dentro de sí misma")
+        if parent and not self.group(parent):
+            raise VaultError(f"No existe la carpeta «{parent}»")
+        g["parent"] = parent
+        gl = self.data["groups"]                 # queda al final de sus nuevas hermanas
+        gl.remove(g)
+        gl.append(g)
+        self.save()
+        return True
+
     def move_group(self, name, delta):
+        """Sube o baja una carpeta entre sus hermanas."""
         gl = self.group_list()
-        i = next((k for k, g in enumerate(gl) if g["name"] == name), None)
-        j = None if i is None else i + delta
-        if i is not None and 0 <= j < len(gl):
-            gl[i], gl[j] = gl[j], gl[i]
+        g = self.group(name)
+        if g is None:
+            return
+        sib = [x for x in gl if (x.get("parent") or "") == (g.get("parent") or "")]
+        i = sib.index(g)
+        j = i + delta
+        if 0 <= j < len(sib):
+            a, b = gl.index(sib[i]), gl.index(sib[j])
+            gl[a], gl[b] = gl[b], gl[a]
             self.save()
 
     def set_collapsed(self, name, collapsed):
@@ -338,6 +409,7 @@ def blank_host():
             "resolution": "auto",
             "clipboard": True,
             "share_home": False,
+            "remote_guard": False,
         },
         "icon": None,
         "db": {"database": "", "readonly": False, "tls": False},

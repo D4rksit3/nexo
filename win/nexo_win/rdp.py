@@ -234,14 +234,15 @@ class RdpSession:
         user = h.get("user") or ""
         if user and o.get("domain") and "\\" not in user:
             user = f"{o['domain']}\\{user}"
-        if h.get("password") and user:
+        guard = bool(o.get("remote_guard"))
+        if h.get("password") and user and not guard:
             cred_write(cred_target, user, h["password"])
         fd, path = tempfile.mkstemp(prefix="nexo-", suffix=".rdp")
         with os.fdopen(fd, "w", encoding="utf-16") as f:  # mstsc lee .rdp en UTF-16
-            f.write(rdp_file_text(address, h.get("user") or "", o))
+            f.write(rdp_file_text(address, "" if guard else (h.get("user") or ""), o))
         mstsc = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "mstsc.exe")
         started = time.time()
-        self.proc = subprocess.Popen([mstsc, path])
+        self.proc = subprocess.Popen([mstsc, path] + (["/remoteGuard"] if guard else []))
         self.state = "abierto"
         threading.Timer(15, lambda: _unlink(path)).start()
         code = self.proc.wait()
@@ -262,7 +263,9 @@ class RdpSession:
             args.append(f"/u:{h['user']}")
         if o.get("domain"):
             args.append(f"/d:{o['domain']}")
-        if h.get("password"):
+        if o.get("remote_guard"):
+            args += ["+remoteGuard", "/sec:nla"]
+        elif h.get("password"):
             args.append(f"/p:{h['password']}")
         if o.get("fullscreen"):
             args.append("/f")

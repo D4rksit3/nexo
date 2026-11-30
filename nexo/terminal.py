@@ -13,6 +13,7 @@ import math
 import os
 import shlex
 import signal
+import time
 from urllib.parse import unquote, urlparse
 
 import gi
@@ -53,6 +54,7 @@ class TerminalPane(Gtk.Overlay):
         self.pid = None
         self.alive = False
         self._respawn = False
+        self._eof_at = 0.0      # última vez que se tecleó Ctrl+D (para cerrar al salir)
         self._zone = None
         self._drop_zone = None
         self.uid = f"p{id(self):x}"
@@ -338,11 +340,21 @@ class TerminalPane(Gtk.Overlay):
             self.spawn()
             return
         code = os.waitstatus_to_exitcode(status) if status >= 0 else status
+        # Como cualquier terminal: si la sesión terminó por Ctrl+D / exit, se cierra el panel.
+        # 255 es un error de ssh (conexión caída): ahí se deja el aviso para reconectar.
+        if code == 0 or (code != 255 and time.monotonic() - self._eof_at < 5):
+            GLib.idle_add(self._close_self)
+            return
         msg = "sesión cerrada" if code == 0 else f"conexión terminada (código {code})"
         self.term.feed(
             f"\r\n\x1b[33m■ {msg}.\x1b[0m \x1b[2mEnter para reconectar · Ctrl+Shift+W para cerrar\x1b[0m\r\n".encode()
         )
         self.app.tab_state_changed(self)
+
+    def _close_self(self):
+        if self.owner:
+            self.owner.close_pane(self)
+        return False
 
     def reconnect(self):
         if self.alive:
@@ -400,6 +412,11 @@ class TerminalPane(Gtk.Overlay):
             self.term.reset(True, False)
             self.spawn()
             return True
+        if mods == Gdk.ModifierType.CONTROL_MASK and key == Gdk.KEY_d:
+            if not self.alive and not self._respawn:
+                self._close_self()   # sesión ya terminada: Ctrl+D cierra el panel
+                return True
+            self._eof_at = time.monotonic()
         if mods == ctrl_shift:
             if key == Gdk.KEY_c:
                 self.term.copy_clipboard_format(Vte.Format.TEXT)

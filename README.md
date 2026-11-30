@@ -66,14 +66,15 @@ Nexo tiene dos piezas que puedes usar juntas o por separado:
   lado a otro, o usa **Subir →** / **← Bajar**; pregunta antes de reemplazar y se puede cancelar. Los
   archivos remotos se editan con tu editor y se suben solos al guardar.
 - 🔀 **Túneles** locales, remotos y SOCKS; **saltos** por bastión con llave o contraseña.
-- 🪟 **RDP** dentro de la app, en una pestaña: sin programas externos (motor [aardwolf](https://github.com/skelsec/aardwolf), MIT). NLA, portapapeles de texto, pantalla completa y Ctrl+Alt+Supr.
+- 🪟 **RDP** dentro de la app, en una pestaña: sin programas externos (motor [aardwolf](https://github.com/skelsec/aardwolf), MIT). NLA, portapapeles de texto, pantalla completa y Ctrl+Alt+Supr Se ajusta solo al tamaño de la ventana. Opción de **Remote Credential Guard** por host (entras con Kerberos y la contraseña no viaja al servidor).
 - 🗄️ **Bases de datos**: PostgreSQL, MySQL/MariaDB, SQL Server, MongoDB y Redis, con árbol de objetos,
   editor con resaltado, resultados en tabla, exportación a CSV, modo **solo lectura** y **túnel SSH
   automático**.
 - 🔑 **Llaves SSH**: genera e importa; se cargan en un agente propio y nunca se escriben
   descifradas en disco.
 - 🏢 **Organizaciones**: te conectas a un Nexo Server y ves solo lo que te asignaron.
-- ⌨️ Paleta de comandos (`Ctrl+K`), grupos con iconos, 14 temas y colores de acento.
+- 📁 **Grupos en árbol**: subcarpetas dentro de cada grupo, que se mueven arrastrando su encabezado.
+- ⌨️ Paleta de comandos (`Ctrl+K`), grupos con iconos, 14 temas y colores de acento. `Ctrl+D` cierra la pestaña, como en cualquier terminal.
 
 ---
 

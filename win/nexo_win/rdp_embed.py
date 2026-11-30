@@ -309,11 +309,14 @@ class EmbeddedRdp:
 
     def _configure(self, wpx, hpx):
         h, o = self.host, self.host.get("rdp") or {}
+        guard = bool(o.get("remote_guard"))
         mod, ctl = typelib(), self.ctl
         ctl.Server = self.address
         user, domain = h.get("user") or "", (o.get("domain") or "").strip()
         if "\\" in user and not domain:
             domain, user = user.split("\\", 1)
+        if guard:
+            user = domain = ""   # Remote Credential Guard entra con la cuenta de esta sesión de Windows
         if user:
             ctl.UserName = user
         if domain:
@@ -363,8 +366,8 @@ class EmbeddedRdp:
             base_ns = None
         if ns is not None:
             _try_set(ns, "AllowCredentialSaving", False)
-            _try_set(ns, "PromptForCredentials", not self._password)
-            _try_set(ns, "PromptForCredsOnClient", not self._password)
+            _try_set(ns, "PromptForCredentials", not self._password and not guard)
+            _try_set(ns, "PromptForCredsOnClient", not self._password and not guard)
             _try_set(ns, "NegotiateSecurityLayer", True)
             _try_set(ns, "DisableConnectionBar", False)
         self._password = ""
@@ -376,7 +379,14 @@ class EmbeddedRdp:
             ext.Property["DesktopScaleFactor"] = scale
             ext.Property["DeviceScaleFactor"] = 100
         except Exception:  # noqa: BLE001
-            pass
+            ext = None
+        if guard:
+            # Remote Credential Guard (como mstsc /remoteGuard): no se delegan credenciales; el
+            # servidor pide a este equipo, por Kerberos, lo que necesite durante la sesión.
+            if ext is None:
+                raise RuntimeError("Este Windows no permite Remote Credential Guard en el control RDP")
+            ext.Property["DisableCredentialsDelegation"] = True
+            ext.Property["RedirectedAuthentication"] = True
 
     def _place(self, x, y, w, h, visible):
         if not self.hwnd:

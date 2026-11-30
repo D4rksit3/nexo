@@ -143,6 +143,17 @@ class RdpTab(Gtk.Box):
         if not self._started:
             self._started = True
             GLib.idle_add(self._start)
+            return
+        # «Ajustar a la ventana»: si la ventana cambia de tamaño se reconecta al tamaño
+        # nuevo (Windows retoma la misma sesión) en vez de dejar franjas negras a los lados.
+        self._schedule_refit(900)
+
+    def _schedule_refit(self, delay):
+        if self.closed or (self.opts.get("resolution") or "auto") != "auto":
+            return
+        if self._refit_id:
+            GLib.source_remove(self._refit_id)
+        self._refit_id = GLib.timeout_add(delay, self._refit)
 
     def _target_size(self):
         res = self.opts.get("resolution") or "auto"
@@ -212,6 +223,7 @@ class RdpTab(Gtk.Box):
         if self.closed:
             return False
         w, h = self._target_size()
+        self._req_size = (w, h)   # lo pedido; el servidor puede ajustarlo
         o = self.opts
         user, domain = self.host.get("user") or "", o.get("domain") or ""
         if "\\" in user and not domain:
@@ -246,6 +258,7 @@ class RdpTab(Gtk.Box):
         self.status.hide()
         self.app.tab_state_changed(self)
         self.da.grab_focus()
+        self._schedule_refit(400)   # por si la ventana cambió mientras conectaba
         if self.pending_creds:
             self.app.save_rdp_creds(self.host["id"], self.pending_creds)
             self.pending_creds = None
@@ -511,17 +524,21 @@ class RdpTab(Gtk.Box):
         self.da.grab_focus()
         # En «ajustar a la ventana» se reconecta con el tamaño nuevo en vez de estirar la
         # imagen; Windows retoma la misma sesión, con los programas abiertos.
-        if self.alive and (self.opts.get("resolution") or "auto") == "auto" and not self.closed:
-            if self._refit_id:
-                GLib.source_remove(self._refit_id)
-            self._refit_id = GLib.timeout_add(700, self._refit)
+        if self.alive:
+            self._schedule_refit(700)
 
     def _refit(self):
         self._refit_id = None
         if self.closed or not self.alive or self.engine is None:
             return False
+        a = self.da.get_allocation()
+        if a.width < 400 or a.height < 300:
+            return False                     # pestaña oculta o ventana minimizada
         w, h = self._target_size()
-        if abs(w - self.engine.width) > 24 or abs(h - self.engine.height) > 24:
+        rw, rh = getattr(self, "_req_size", (self.engine.width, self.engine.height))
+        # se compara con lo pedido, no con lo que dio el servidor: si este limita el tamaño
+        # no se entra en un bucle de reconexiones
+        if abs(w - rw) > 24 or abs(h - rh) > 24:
             self.reconnect()
         return False
 

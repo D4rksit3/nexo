@@ -61,8 +61,8 @@ class Session:
         """Mensaje propio de Nexo dentro de la terminal (atenuado o en color ANSI)."""
         self.output(f"\r\n\x1b[{color}m{text}\x1b[0m\r\n".encode())
 
-    def status(self, state, message=""):
-        self._emit(json.dumps({"t": "status", "state": state, "msg": message}))
+    def status(self, state, message="", code=None):
+        self._emit(json.dumps({"t": "status", "state": state, "msg": message, "code": code}))
 
     # --- a implementar ---------------------------------------------------
     def start(self):
@@ -130,7 +130,7 @@ class SshSession(Session):
         self.alive = False
         self.notice("Conexión cerrada" + (f" (código {code})" if code not in (None, 0) else "")
                     + ". Enter para reconectar.")
-        self.status("closed")
+        self.status("closed", code=code)
         self._cleanup()
 
     def write(self, data):
@@ -250,7 +250,7 @@ class LocalSession(Session):
             pass
         self.alive = False
         self.notice("El shell terminó. Enter para abrir otro.")
-        self.status("closed")
+        self.status("closed", code=0)
         self._reap()
 
     def write(self, data):

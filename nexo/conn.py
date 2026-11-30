@@ -1,4 +1,5 @@
 """Armado de conexiones: ssh (terminal y túneles), SFTP con paramiko y RDP."""
+import ipaddress
 import os
 import shlex
 import shutil
@@ -339,6 +340,49 @@ def rdp_binary():
     return None
 
 
+_RG_SUPPORT = {}
+
+
+def remote_guard_problem(host=None):
+    """Remote Credential Guard: None si se puede usar, o un texto que explica qué falta.
+
+    Con Remote Credential Guard la contraseña nunca viaja al servidor: el servidor pide los
+    tickets Kerberos a este equipo cuando los necesita. Por eso exige FreeRDP 3 (el motor
+    nativo no lo implementa) y un ticket Kerberos vigente del dominio (kinit).
+    """
+    if host is not None:
+        try:
+            ipaddress.ip_address(str(host.get("host") or "").strip("[]"))
+            return ("Remote Credential Guard usa Kerberos, que no emite tickets para una IP: pon en el "
+                    "host el nombre del servidor (ej. srv01.empresa.local).")
+        except ValueError:
+            pass
+    binary = rdp_binary()
+    if not binary or "freerdp3" not in os.path.basename(binary):
+        snap = " La versión snap no lo incluye: usa el paquete .deb." if os.environ.get("SNAP") else ""
+        return ("Remote Credential Guard necesita FreeRDP 3: sudo apt install freerdp3-x11." + snap)
+    if binary not in _RG_SUPPORT:
+        try:
+            out = subprocess.run([binary, "/help"], capture_output=True, timeout=10).stdout.decode(errors="replace")
+        except (OSError, subprocess.SubprocessError):
+            out = ""
+        _RG_SUPPORT[binary] = "remoteGuard" in out
+    if not _RG_SUPPORT[binary]:
+        return "Tu versión de FreeRDP no trae Remote Credential Guard (+remoteGuard). Actualiza freerdp3-x11."
+    klist = shutil.which("klist")
+    if klist is None:
+        return ("Remote Credential Guard usa Kerberos y este equipo no tiene las herramientas: "
+                "sudo apt install krb5-user y luego kinit usuario@DOMINIO.LOCAL.")
+    try:
+        ok = subprocess.run([klist, "-s"], timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        ok = False
+    if not ok:
+        return ("No hay un ticket Kerberos vigente. Abre una terminal y ejecuta "
+                "kinit usuario@DOMINIO.LOCAL (el dominio en mayúsculas); luego vuelve a conectar.")
+    return None
+
+
 # Códigos de FreeRDP → (tipo, explicación). "auth" permite reintentar con otras credenciales.
 RDP_ERRORS = [
     ("ERRCONNECT_LOGON_FAILURE", "auth",
@@ -385,7 +429,7 @@ def rdp_explain(out):
     return None
 
 
-def rdp_env():
+def rdp_env(kerberos=False):
     """Entorno para FreeRDP.
 
     Con dominio, FreeRDP 3 prueba Kerberos antes que NTLM; sin un krb5.conf con realm busca el
@@ -393,7 +437,7 @@ def rdp_env():
     Kerberos configurado, se le da uno mínimo sin búsquedas DNS: falla al instante y sigue con NTLM.
     """
     env = dict(os.environ)
-    if env.get("KRB5_CONFIG"):
+    if env.get("KRB5_CONFIG") or kerberos:     # Remote Credential Guard necesita el Kerberos real
         return env
     try:
         with open("/etc/krb5.conf", encoding="utf-8", errors="replace") as f:
@@ -450,13 +494,19 @@ class RdpSession:
                 target_host, target_port = "127.0.0.1", lport
 
             o = h.get("rdp") or {}
+            guard = bool(o.get("remote_guard"))
             args = [f"/v:{target_host}:{target_port}", "/cert:tofu", "+auto-reconnect",
                     "/auto-reconnect-max-retries:10", f"/title:{h['name']} — Nexo"]
+            if guard:
+                # La contraseña no se manda: el servidor usa el ticket Kerberos de este equipo.
+                args += ["+remoteGuard", "/sec:nla"]
+                if target_host != h["host"]:
+                    args.append(f"/server-name:{h['host']}")   # por salto: el SPN es el del servidor real
             if h.get("user"):
                 args.append(f"/u:{h['user']}")
             if o.get("domain"):
                 args.append(f"/d:{o['domain']}")
-            if h.get("password"):
+            if h.get("password") and not guard:
                 args.append(f"/p:{h['password']}")
             if o.get("fullscreen"):
                 args.append("/f")
@@ -474,7 +524,7 @@ class RdpSession:
                 # Los argumentos (incluida la contraseña) van por stdin: no quedan en `ps`.
                 self.proc = subprocess.Popen(
                     [binary, "/args-from:stdin"], stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, env=rdp_env(),
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, env=rdp_env(guard),
                     preexec_fn=K.die_with_parent,  # este hilo espera a xfreerdp hasta que termina
                 )
                 self.proc.stdin.write(("\n".join(args) + "\n").encode())
@@ -482,7 +532,7 @@ class RdpSession:
             else:
                 self.proc = subprocess.Popen(
                     [binary] + args, stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, env=rdp_env(),
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, env=rdp_env(guard),
                     preexec_fn=K.die_with_parent,
                 )
             started = time.time()
@@ -497,6 +547,13 @@ class RdpSession:
                     lines = [l for l in out.splitlines() if "ERROR" in l or "error" in l.lower()]
                     err = "\n".join((lines or out.splitlines())[-4:]) or f"FreeRDP terminó con código {code}"
                     self.error_kind = "fatal"
+                if guard:
+                    # con Remote Credential Guard no hay contraseña que cambiar: reintentar no sirve
+                    self.error_kind = "fatal"
+                    err += ("\n\nCon Remote Credential Guard revisa: ticket Kerberos vigente (klist), el "
+                            "nombre completo del servidor (no la IP), que el servidor sea Windows 10 1607 / "
+                            "Server 2016 o superior, del mismo dominio (o uno de confianza), y que tu cuenta "
+                            "tenga permiso de escritorio remoto.")
             self.on_exit(self, err)
         except Exception as e:  # noqa: BLE001
             self.error_kind = "fatal"

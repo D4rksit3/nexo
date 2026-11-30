@@ -26,6 +26,15 @@ PROTOCOLS = ("ssh", "rdp", "postgres", "mysql", "mssql", "mongodb", "redis")
 AUTOLOCK_DEFAULT_MIN = 15
 
 
+def _is_ip(value):
+    import ipaddress
+    try:
+        ipaddress.ip_address(str(value or "").strip("[]"))
+        return True
+    except ValueError:
+        return False
+
+
 def _fail(e):
     msg = e if isinstance(e, str) else (_reason(e) if not isinstance(e, (VaultError, ValueError)) else str(e))
     return {"ok": False, "error": msg or "Error desconocido"}
@@ -252,8 +261,10 @@ class Api:
         out = [self._host_view(h) for h in self._vault.hosts]
         for o in self._vault.orgs:
             out += [self._host_view(h) for h in self._vault.org_hosts(o)]
-        groups = [{"name": g["name"], "icon": g.get("icon") or "folder", "collapsed": bool(g.get("collapsed"))}
-                  for g in self._vault.group_list()]
+        # en orden de árbol: cada carpeta seguida de sus subcarpetas, con su profundidad
+        groups = [{"name": g["name"], "icon": g.get("icon") or "folder", "collapsed": bool(g.get("collapsed")),
+                   "parent": g.get("parent") or "", "depth": d}
+                  for g, d in self._vault.group_tree()]
         orgs = [{"id": o["id"], "name": o["name"], "url": o["url"], "username": o["username"],
                  "expired": bool(o.get("expired")) or (o.get("expires") or 0) < time.time(),
                  "hosts": len(o.get("hosts") or [])} for o in self._vault.orgs]
@@ -341,7 +352,7 @@ class Api:
         r = data.get("rdp") or {}
         h["rdp"] = {"domain": (r.get("domain") or "").strip(), "resolution": r.get("resolution") or "auto",
                     "fullscreen": bool(r.get("fullscreen")), "clipboard": bool(r.get("clipboard", True)),
-                    "share_home": bool(r.get("share_home"))}
+                    "share_home": bool(r.get("share_home")), "remote_guard": bool(r.get("remote_guard"))}
         d = data.get("db") or {}
         h["db"] = {"database": (d.get("database") or "").strip(), "auth_db": (d.get("auth_db") or "").strip(),
                    "readonly": bool(d.get("readonly")), "tls": bool(d.get("tls"))}
@@ -383,11 +394,17 @@ class Api:
 
     # --- grupos ------------------------------------------------------------------------
     @needs_vault
-    def add_group(self, name, icon="folder"):
+    def add_group(self, name, icon="folder", parent=""):
         name = (name or "").strip()
         if not name:
             return _fail("Escribe un nombre")
-        self._vault.add_group(name, icon or "folder")
+        self._vault.add_group(name, icon or "folder", parent=parent or "")
+        return {"ok": True}
+
+    @needs_vault
+    def move_group_into(self, name, parent):
+        """Mueve la carpeta «name» dentro de «parent» ("" = raíz)."""
+        self._vault.set_group_parent(name, parent or "")
         return {"ok": True}
 
     @needs_vault
@@ -871,7 +888,18 @@ class Api:
         host, _ = self._host_for(host_id, password, ("rdp",))
         if not rdp.available():
             return _fail("No hay cliente de escritorio remoto en este equipo")
-        if host.get("auth") == "password" and not (host.get("password") or password):
+        guard = bool((host.get("rdp") or {}).get("remote_guard"))
+        if guard:
+            # Remote Credential Guard: entra con la sesión de Windows (Kerberos), sin contraseña.
+            # Kerberos pide el nombre real del servidor: por un salto (127.0.0.1) o con IP no sirve.
+            if host.get("jump"):
+                return _fail("Remote Credential Guard no funciona a través de un host de salto: "
+                             "Kerberos necesita llegar al servidor por su nombre.")
+            if _is_ip(host.get("host")):
+                return _fail("Remote Credential Guard usa Kerberos, que no emite tickets para una IP: "
+                             "pon el nombre del servidor (ej. srv01.empresa.local).")
+            password = None
+        elif host.get("auth") == "password" and not (host.get("password") or password):
             return _fail("need_password")
         if self._window is not None and rdp_embed.available():
             return self._open_rdp_embedded(host, password, accept_cert)
@@ -917,8 +945,9 @@ class Api:
                 self._rdps.pop(sid, None)
             self._emit("rdp_state", {"sid": sid, "id": hid, "name": name, "state": state, "error": msg})
 
+        guard = bool((host.get("rdp") or {}).get("remote_guard"))
         s = rdp_embed.EmbeddedRdp(self._window.native, host, target_host, target_port,
-                                  password or host.get("password"), on_event, tunnel=tunnel)
+                                  None if guard else (password or host.get("password")), on_event, tunnel=tunnel)
         self._rdps[sid] = s
         self._touch(host)
         return {"ok": True, "embedded": True, "sid": sid, "title": name, "fingerprint": fp, "new_cert": old is None}

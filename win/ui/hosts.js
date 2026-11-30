@@ -170,11 +170,20 @@ function renderHosts() {
   }
   if (!shown.length) { list.append(el("div", "empty", "Nada coincide con el filtro")); return; }
   const own = shown.filter(h => !h.org);
-  for (const g of [...GROUPS.map(g => g.name), ""]) {
+  // Árbol de carpetas: GROUPS viene en orden de árbol con su profundidad (depth).
+  const subtree = g => [g, ...groupDescendants(g)];
+  for (const meta of [...GROUPS, { name: "", depth: 0, parent: "" }]) {
+    const g = meta.name;
+    if (!q && groupAncestors(g).some(a => collapsed.has(a))) continue;   // una carpeta madre está plegada
     const items = own.filter(h => (h.group || "") === g).sort((a, b) => a.name.localeCompare(b.name));
-    if (!items.length && (g === "" || q)) continue;
-    list.append(groupHead(g, items.length, !!q));
-    if (q || !collapsed.has(g)) items.forEach(h => list.append(hostRow(h)));
+    const total = g ? own.filter(h => subtree(g).includes(h.group || "")).length : items.length;
+    if (g === "" ? !items.length : (q && !total)) continue;
+    list.append(groupHead(g, total, !!q, meta.depth || 0));
+    if (q || !collapsed.has(g)) items.forEach(h => {
+      const row = hostRow(h);
+      if (meta.depth) row.style.marginLeft = `${meta.depth * 14}px`;
+      list.append(row);
+    });
   }
   for (const o of ORGS) {
     const items = shown.filter(h => h.org === o.id).sort((a, b) => a.name.localeCompare(b.name));
@@ -196,10 +205,21 @@ function renderHosts() {
     }
   }
 }
-function groupHead(g, count, filtering) {
-  const head = el("div", "group-head");
+function groupMeta(g) { return GROUPS.find(x => x.name === g); }
+function groupAncestors(g) {
+  const out = [];
+  let m = groupMeta(g);
+  while (m && m.parent && !out.includes(m.parent)) { out.push(m.parent); m = groupMeta(m.parent); }
+  return out;
+}
+function groupDescendants(g) {
+  return GROUPS.filter(x => x.name !== g && groupAncestors(x.name).includes(g)).map(x => x.name);
+}
+function groupHead(g, count, filtering, depth = 0) {
+  const head = el("div", "group-head" + (depth ? " sub" : ""));
+  if (depth) head.style.paddingLeft = `${16 + depth * 14}px`;
   const open = filtering || !collapsed.has(g);
-  const meta = GROUPS.find(x => x.name === g);
+  const meta = groupMeta(g);
   head.append(icon(open ? "chevron-down" : "chevron-right"));
   if (meta && meta.icon && meta.icon !== "folder" && HOST_ICONS[meta.icon]) head.append(icon(HOST_ICONS[meta.icon][0]));
   head.append(el("span", null, g || "Sin grupo"), el("span", "count", String(count)));
@@ -208,35 +228,62 @@ function groupHead(g, count, filtering) {
     if (g) call("set_collapsed", g, collapsed.has(g));
     renderHosts();
   });
-  head.addEventListener("dragover", e => {
-    if (e.dataTransfer.types.includes("application/x-nexo-host")) { e.preventDefault(); head.classList.add("drop"); }
-  });
+  // la carpeta se arrastra desde su encabezado y se suelta sobre otra (o sobre «Sin grupo» = raíz)
+  if (g) {
+    head.draggable = true;
+    head.addEventListener("dragstart", e => e.dataTransfer.setData("application/x-nexo-group", g));
+  }
+  const accepts = e => e.dataTransfer.types.includes("application/x-nexo-host") ||
+                       e.dataTransfer.types.includes("application/x-nexo-group");
+  head.addEventListener("dragover", e => { if (accepts(e)) { e.preventDefault(); head.classList.add("drop"); } });
   head.addEventListener("dragleave", () => head.classList.remove("drop"));
   head.addEventListener("drop", async e => {
     head.classList.remove("drop");
     const id = e.dataTransfer.getData("application/x-nexo-host");
-    if (!id) return;
+    const moved = e.dataTransfer.getData("application/x-nexo-group");
+    if (!id && !moved) return;
     e.preventDefault();
+    if (moved) {
+      if (moved === g) return;
+      const r = await call("move_group_into", moved, g);
+      return r.ok ? loadHosts() : toast(r.error, true);
+    }
     const r = await call("move_host", id, g);
     r.ok ? loadHosts() : toast(r.error, true);
   });
   if (g) head.addEventListener("contextmenu", e => contextMenu(e, [
     { label: "Nuevo host aquí", icon: "plus-lg", action: () => editHost(null, g) },
+    { label: "Nueva subcarpeta…", icon: "folder-plus", action: () => newGroup(g) },
     { label: "Renombrar grupo…", icon: "pencil", action: () => renameGroup(g) },
+    { label: "Mover a…", icon: "folder", action: () => moveGroup(g) },
     { label: "Subir", icon: "arrow-up", action: async () => { await call("move_group", g, -1); loadHosts(); } },
     { label: "Bajar", icon: "chevron-down", action: async () => { await call("move_group", g, 1); loadHosts(); } },
     "-",
     { label: "Eliminar grupo", icon: "trash3", danger: true, action: async () => {
-      if (!await confirmDlg(`¿Eliminar el grupo «${g}»?`, "Los hosts no se borran: pasan a «Sin grupo».")) return;
+      const up = (groupMeta(g) || {}).parent || "";
+      if (!await confirmDlg(`¿Eliminar el grupo «${g}»?`,
+        `Nada se borra: sus hosts y subcarpetas pasan a ${up ? "«" + up + "»" : "«Sin grupo» / la raíz"}.`)) return;
       await call("delete_group", g); loadHosts();
     } },
   ]));
   return head;
 }
-async function newGroup() {
-  const name = await ask("Nuevo grupo", "Nombre", "", { placeholder: "ej. Producción" });
+async function newGroup(parent = "") {
+  const name = await ask(parent ? `Nueva subcarpeta en «${parent}»` : "Nuevo grupo", "Nombre", "",
+                         { placeholder: "ej. Producción" });
   if (name == null) return;
-  const r = await call("add_group", name.trim());
+  const r = await call("add_group", name.trim(), "folder", parent);
+  r.ok ? loadHosts() : toast(r.error, true);
+}
+async function moveGroup(g) {
+  const banned = new Set([g, ...groupDescendants(g)]);
+  const opts = [["", "(Raíz)"], ...GROUPS.filter(x => !banned.has(x.name))
+    .map(x => [x.name, "\u00a0\u00a0\u00a0".repeat(x.depth || 0) + x.name])];
+  const s = select(opts, (groupMeta(g) || {}).parent || "");
+  const dest = await modal({ title: `Mover la carpeta «${g}»`, body: [field("Dentro de", s)], ok: "Mover",
+                            onOk: () => s.value });
+  if (dest == null) return;
+  const r = await call("move_group_into", g, dest);
   r.ok ? loadHosts() : toast(r.error, true);
 }
 async function renameGroup(g) {
@@ -366,7 +413,9 @@ async function editHost(id, group = null) {
   const fFull = check("Pantalla completa", o.fullscreen);
   const fClip = check("Portapapeles compartido", o.clipboard !== false);
   const fShare = check("Compartir mis unidades con el equipo remoto", o.share_home);
-  rp.append(field("Dominio", fDomain), field("Resolución", fRes), fFull, fClip, fShare,
+  const fGuard = check("Remote Credential Guard", o.remote_guard);
+  rp.append(field("Dominio", fDomain), field("Resolución", fRes), fFull, fClip, fShare, fGuard,
+            el("p", "muted small", "Remote Credential Guard: entras con tu cuenta de Windows (Kerberos) y la contraseña nunca viaja al servidor. Requiere el nombre del servidor (no la IP), conexión directa (sin salto), mismo dominio o uno de confianza y Windows 10 1607 / Server 2016 o superior."),
             el("p", "muted small", INFO.platform === "windows"
               ? "Se abre dentro de Nexo, en una pestaña, sin los avisos de Windows: Nexo recuerda el certificado del servidor la primera vez y solo pregunta si cambia. La contraseña va directo a la sesión, sin pasar por el disco."
               : "En Linux se abre con FreeRDP."));
@@ -425,7 +474,8 @@ async function editHost(id, group = null) {
         forwards: fwRows.map(x => ({ type: x.ty.value, bind: x.bind, port: x.port.value === "" ? null : Number(x.port.value),
                                     dest_host: x.dh.value, dest_port: x.dp.value })),
         rdp: { domain: fDomain.value, resolution: fRes.value, fullscreen: fFull.input.checked,
-               clipboard: fClip.input.checked, share_home: fShare.input.checked },
+               clipboard: fClip.input.checked, share_home: fShare.input.checked,
+               remote_guard: fGuard.input.checked },
         db: { database: fDb.value, auth_db: fAuthDb.value, readonly: fRo.input.checked, tls: fTls.input.checked },
       };
       const res = await call("save_host", data);
@@ -461,7 +511,7 @@ function initHosts() {
   $("#hosts-add").addEventListener("click", () => editHost(null));
   $("#hosts-more").addEventListener("click", e => contextMenu(e, [
     { label: "Nuevo host", icon: "plus-lg", action: () => editHost(null), hint: "Ctrl+N" },
-    { label: "Nuevo grupo", icon: "folder-plus", action: newGroup },
+    { label: "Nuevo grupo", icon: "folder-plus", action: () => newGroup() },
     { label: "Importar ~/.ssh/config", icon: "box-arrow-in-right", action: importSshConfig },
     "-",
     { label: "Plegar todos los grupos", icon: "chevron-right", action: () => { GROUPS.forEach(g => collapsed.add(g.name)); collapsed.add(""); renderHosts(); } },

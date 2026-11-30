@@ -249,7 +249,14 @@ function attach(t, r) {
   ws.onmessage = ev => {
     if (typeof ev.data === "string") {
       const m = JSON.parse(ev.data);
-      if (m.t === "status") setState(t, m.state);
+      if (m.t === "status") {
+        // Ctrl+D / exit cierran la pestaña, como en cualquier terminal; una caída la deja abierta
+        if (m.state === "closed" && (m.code === 0 || (m.code != null && Date.now() - (t.eofAt || 0) < 5000))) {
+          closeTab(t.id);
+          return;
+        }
+        setState(t, m.state);
+      }
       return;
     }
     t.term.write(new Uint8Array(ev.data));
@@ -264,8 +271,10 @@ function wireTerminal(t) {
   t.term.onData(d => {
     if (t.state === "closed") {
       if (d === "\r") reconnect(t);
+      else if (d === "\x04") closeTab(t.id);   // Ctrl+D en una sesión terminada
       return;
     }
+    if (d === "\x04") t.eofAt = Date.now();
     if (t.ws && t.ws.readyState === 1) t.ws.send(enc.encode(d));
   });
   t.term.onBinary(d => {
