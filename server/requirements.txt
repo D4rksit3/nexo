@@ -1,5 +1,5 @@
-# asyncssh va fijo: gateway.RelayProcess usa partes internas para dejar pasar el subsistema sftp.
-# Al subirlo, correr la prueba de punta a punta (SFTP incluido).
+# asyncssh is pinned: gateway.RelayProcess uses internals to pass the sftp subsystem through.
+# When bumping it, run the end-to-end test (SFTP included).
 asyncssh==2.24.2
 aiohttp==3.14.5
 cryptography==50.0.2

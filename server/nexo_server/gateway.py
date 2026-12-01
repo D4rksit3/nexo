@@ -1,11 +1,12 @@
-"""Puerta SSH de Nexo Server.
+"""Nexo Server SSH gateway.
 
-El usuario se conecta como  <usuario>:<host>@servidor  (puerto 2222 por defecto).
-  - App Nexo: contraseña = token emitido por la API (nxt_...).
-  - Cliente ssh normal: keyboard-interactive -> contraseña + código 2FA.
-La puerta abre la conexión con el host real usando las credenciales guardadas (cifradas)
-y retransmite terminal, exec, SFTP y túneles (-L / -D). Las credenciales nunca salen del servidor.
-Las sesiones de terminal se graban en formato asciicast v2.
+Users connect as  <user>:<host>@server  (port 2222 by default).
+  - Nexo app: password = token issued by the API (nxt_...).
+  - Plain ssh client: keyboard-interactive -> password + 2FA code.
+The gateway opens the connection to the real host with the stored (encrypted) credentials and
+relays terminal, exec, SFTP and tunnels (-L / -D). Credentials never leave the server.
+Terminal sessions are recorded in asciicast v2 format.
+Messages shown to ssh clients are bilingual (English / Spanish).
 """
 import asyncio
 import codecs
@@ -25,8 +26,8 @@ log = logging.getLogger("nexo.gateway")
 
 
 class RelayProcess(asyncssh.SSHServerProcess):
-    """Sesión que deja pasar el subsistema «sftp» a nuestro manejador (para retransmitirlo
-    al host real) en vez de usar el servidor SFTP interno de asyncssh."""
+    """Session that hands the "sftp" subsystem to our handler (to relay it to the real host)
+    instead of using asyncssh's built-in SFTP server."""
 
     def subsystem_requested(self, subsystem):
         return subsystem == "sftp"
@@ -39,26 +40,43 @@ class RelayProcess(asyncssh.SSHServerProcess):
         if inspect.isawaitable(handler):
             self._conn.create_task(handler, stdin.logger)
 
-# conexiones vivas por usuario (para cortarlas al bloquear)
+# live connections per user (to cut them when the user is blocked)
 LIVE = {}  # user_id -> set(conn)
 CONN_STATE = weakref.WeakKeyDictionary()  # conn -> GatewayServer
 FAILS = {}  # (ip) -> [timestamps]
 MAX_FAILS, FAIL_WINDOW = 8, 300
 
 
-def kill_user(user_id, reason="bloqueado por el administrador"):
+# Why an administrator cut a connection: (English, Spanish), shown to the ssh client.
+REASONS = {
+    "blocked": ("blocked by the administrator", "bloqueado por el administrador"),
+    "reset": ("reset", "reiniciado"),
+    "deleted": ("deleted", "eliminado"),
+    "revoked": ("revoked", "retirado"),
+    "revoked_host": ("revoked for this host", "retirado para este host"),
+    "team_deleted": ("revoked (team deleted)", "retirado (equipo eliminado)"),
+    "host_deleted": ("revoked (host deleted)", "retirado (host eliminado)"),
+}
+
+
+def _bye(reason):
+    en, es = REASONS.get(reason, REASONS["revoked"])
+    return f"Nexo: access {en} / acceso {es}"
+
+
+def kill_user(user_id, reason="blocked"):
     n = 0
     for conn in list(LIVE.get(user_id, ())):
         try:
-            conn.disconnect(asyncssh.DISC_BY_APPLICATION, f"Nexo: acceso {reason}")
+            conn.disconnect(asyncssh.DISC_BY_APPLICATION, _bye(reason))
             n += 1
         except Exception:  # noqa: BLE001
             pass
     return n
 
 
-def kill_host(host_id, user_ids=None, reason="retirado"):
-    """Corta las conexiones abiertas hacia un host (de todos, o solo de esos usuarios)."""
+def kill_host(host_id, user_ids=None, reason="revoked"):
+    """Cut the open connections to a host (everyone's, or only those users')."""
     n = 0
     for conn, state in list(CONN_STATE.items()):
         if state.host is None or state.host["id"] != host_id:
@@ -66,7 +84,7 @@ def kill_host(host_id, user_ids=None, reason="retirado"):
         if user_ids is not None and (state.user is None or state.user["id"] not in user_ids):
             continue
         try:
-            conn.disconnect(asyncssh.DISC_BY_APPLICATION, f"Nexo: acceso {reason}")
+            conn.disconnect(asyncssh.DISC_BY_APPLICATION, _bye(reason))
             n += 1
         except Exception:  # noqa: BLE001
             pass
@@ -76,7 +94,8 @@ def kill_host(host_id, user_ids=None, reason="retirado"):
 def kill_session(session_id):
     for conn, state in list(CONN_STATE.items()):
         if session_id in state.session_ids:
-            conn.disconnect(asyncssh.DISC_BY_APPLICATION, "Nexo: sesión cerrada por el administrador")
+            conn.disconnect(asyncssh.DISC_BY_APPLICATION,
+                            "Nexo: session closed by the administrator / sesión cerrada por el administrador")
             return True
     return False
 
@@ -90,7 +109,7 @@ def live_sessions():
 
 def _too_many_fails(ip):
     now = time.time()
-    if len(FAILS) > 10000:  # que un barrido de IPs no haga crecer la tabla sin límite
+    if len(FAILS) > 10000:  # keep an IP sweep from growing the table without limit
         for k in [k for k, v in FAILS.items() if not v or now - v[-1] > FAIL_WINDOW]:
             FAILS.pop(k, None)
     lst = [t for t in FAILS.get(ip, []) if now - t < FAIL_WINDOW]
@@ -103,7 +122,7 @@ def _fail(ip):
 
 
 class Recorder:
-    """Grabación asciicast v2 (solo la salida: lo que el usuario vio en pantalla)."""
+    """asciicast v2 recording (output only: what the user saw on screen)."""
 
     def __init__(self, path, width, height, title, term):
         self.f = open(path, "w", encoding="utf-8")
@@ -143,7 +162,7 @@ class GatewayServer(asyncssh.SSHServer):
         self.session_ids = set()
         self.login_name = ""
 
-    # --- conexión -----------------------------------------------------------
+    # --- connection ---------------------------------------------------------
     def connection_made(self, conn):
         self.conn = conn
         peer = conn.get_extra_info("peername") or ("", 0)
@@ -173,14 +192,14 @@ class GatewayServer(asyncssh.SSHServer):
             return False
         perms = self.store.perms(user["id"], host["id"])
         if not any(perms.values()):
-            self.store.audit(user["username"], "ssh.denegado", f"sin permiso para {host['name']}", self.ip)
+            self.store.audit(user["username"], "ssh.denied", f"no permission for {host['name']}", self.ip)
             return False
         self.user, self.host, self.perms = user, host, perms
         LIVE.setdefault(user["id"], set()).add(self.conn)
         self.store.run("UPDATE users SET last_login = ? WHERE id = ?", time.time(), user["id"])
         return True
 
-    # contraseña: solo tokens de la app (nxt_...)
+    # password: only app tokens (nxt_...)
     def password_auth_supported(self):
         return True
 
@@ -200,14 +219,14 @@ class GatewayServer(asyncssh.SSHServer):
             _fail(self.ip)
         return ok
 
-    # keyboard-interactive: contraseña + 2FA (cliente ssh normal)
+    # keyboard-interactive: password + 2FA (plain ssh client)
     def kbdint_auth_supported(self):
         return True
 
     def get_kbdint_challenge(self, username, lang, submethods):
         _, host = self._parse(username)
-        return ("Nexo", f"Acceso a / Access to {host or '?'} (Nexo)", "",
-                [("Contraseña / Password: ", False), ("Código 2FA / 2FA code: ", True)])
+        return ("Nexo", f"Access to / Acceso a {host or '?'} (Nexo)", "",
+                [("Password / Contraseña: ", False), ("2FA code / Código 2FA: ", True)])
 
     def validate_kbdint_response(self, username, responses):
         if _too_many_fails(self.ip) or len(responses) != 2:
@@ -218,12 +237,12 @@ class GatewayServer(asyncssh.SSHServer):
             return False
         u, err = self.store.check_login(uname, responses[0], responses[1], require_totp=True)
         if u is not None and not u["totp_enabled"]:
-            u, err = None, "2FA no configurado"
+            u, err = None, "2FA not set up"
         if u is not None and u["must_change_pw"]:
-            u, err = None, "debe cambiar la contraseña temporal en el panel"
+            u, err = None, "must change the temporary password in the panel"
         if u is None:
             _fail(self.ip)
-            self.store.audit(uname, "ssh.login_fallido", err, self.ip)
+            self.store.audit(uname, "ssh.login_failed", err, self.ip)
             return False
         ok = self._authorize(u)
         if not ok:
@@ -231,7 +250,7 @@ class GatewayServer(asyncssh.SSHServer):
         return ok
 
     def _refresh(self):
-        """Antes de cada canal nuevo: el host sigue existiendo y el permiso sigue vigente."""
+        """Before each new channel: the host still exists and the permission still holds."""
         h = self.store.one("SELECT * FROM hosts WHERE id = ?", self.host["id"])
         u = self.store.user(self.user["id"])
         if h is None or u is None or u["disabled"]:
@@ -240,7 +259,7 @@ class GatewayServer(asyncssh.SSHServer):
         self.host = h
         self.perms = self.store.perms(self.user["id"], h["id"])
 
-    # --- conexión al host real ------------------------------------------
+    # --- connection to the real host--------------------------------------
     async def target_conn(self):
         async with self.target_lock:
             if self.target is not None:
@@ -248,8 +267,8 @@ class GatewayServer(asyncssh.SSHServer):
             h = self.host
             if not h["secret"] or not h["username"]:
                 raise asyncssh.DisconnectError(asyncssh.DISC_NO_MORE_AUTH_METHODS_AVAILABLE,
-                                               "el host aún no tiene credencial; el administrador debe cargarla"
-                                               " / the host has no credential yet; an administrator must add it")
+                                               "the host has no credential yet; an administrator must add it"
+                                               " / el host aún no tiene credencial; el administrador debe cargarla")
             secret = self.store.unseal(h["id"], h["secret"])
             kw = dict(host=h["address"], port=h["port"], username=h["username"], known_hosts=None,
                       connect_timeout=15, keepalive_interval=30)
@@ -264,11 +283,11 @@ class GatewayServer(asyncssh.SSHServer):
             fp = conn.get_server_host_key().get_fingerprint()
             if h["host_key"] and h["host_key"] != fp:
                 conn.close()
-                self.store.audit("sistema", "ssh.llave_distinta",
-                                 f"{h['name']}: esperada {h['host_key']}, recibida {fp}", self.ip)
+                self.store.audit("system", "ssh.host_key_mismatch",
+                                 f"{h['name']}: expected {h['host_key']}, got {fp}", self.ip)
                 raise asyncssh.DisconnectError(asyncssh.DISC_HOST_KEY_NOT_VERIFIABLE,
-                                               "La llave del servidor destino cambió; el administrador debe revisarla"
-                                               " / the target server key changed; an administrator must review it")
+                                               "the target server key changed; an administrator must review it"
+                                               " / la llave del servidor destino cambió; el administrador debe revisarla")
             if not h["host_key"]:
                 self.store.run("UPDATE hosts SET host_key = ? WHERE id = ?", fp, h["id"])
             self.target = conn
@@ -296,36 +315,36 @@ class GatewayServer(asyncssh.SSHServer):
                        time.time(), bytes_in, bytes_out, sid)
         self.session_ids.discard(sid)
 
-    # --- túneles (-L / -D) ------------------------------------------------
+    # --- tunnels (-L / -D) -------------------------------------------------
     def connection_requested(self, dest_host, dest_port, orig_host, orig_port):
         if self.host is not None:
             self._refresh()
         if not self.perms or not self.perms.get("tunnel"):
-            self.store.audit(self.user["username"] if self.user else "?", "tunel.denegado",
+            self.store.audit(self.user["username"] if self.user else "?", "tunnel.denied",
                              f"{self.host['name'] if self.host else '?'} -> {dest_host}:{dest_port}", self.ip)
             return False
         return TunnelSession(self, dest_host, dest_port)
 
     def server_requested(self, listen_host, listen_port):
-        return False  # -R no se permite
+        return False  # -R is not allowed
 
     def session_requested(self):
         return RelayProcess(self.handle_process, None, 3, False)
 
     async def handle_process(self, process):
-        """Terminal, comandos y SFTP."""
+        """Terminal, commands and SFTP."""
         self._refresh()
         sub = process.subsystem
         if sub:
             if sub != "sftp" or not self.perms.get("sftp"):
-                process.stderr.write(b"Nexo: no tienes permiso de SFTP en este host / no SFTP permission on this host\r\n")
+                process.stderr.write(b"Nexo: no SFTP permission on this host / no tienes permiso de SFTP en este host\r\n")
                 process.exit(1)
                 return
             await self._relay(process, kind="sftp", subsystem="sftp")
             return
         if not self.perms.get("shell"):
-            process.stderr.write(b"Nexo: no tienes permiso de terminal en este host (solo SFTP/tuneles)"
-                                 b" / no terminal permission on this host (SFTP/tunnels only)\r\n")
+            process.stderr.write(b"Nexo: no terminal permission on this host (SFTP/tunnels only)"
+                                 b" / no tienes permiso de terminal en este host (solo SFTP/tuneles)\r\n")
             process.exit(1)
             return
         if process.command:
@@ -338,7 +357,7 @@ class GatewayServer(asyncssh.SSHServer):
             tconn = await self.target_conn()
         except Exception as e:  # noqa: BLE001
             msg = getattr(e, "reason", None) or str(e)
-            process.stderr.write(f"\r\nNexo: no se pudo conectar a / could not connect to {self.host['name']}: {msg}\r\n".encode())
+            process.stderr.write(f"\r\nNexo: could not connect to / no se pudo conectar a {self.host['name']}: {msg}\r\n".encode())
             process.exit(255)
             return
         term = process.get_terminal_type()
@@ -403,7 +422,7 @@ class GatewayServer(asyncssh.SSHServer):
 
 
 class TunnelSession(asyncssh.SSHTCPSession):
-    """Un -L / -D: se abre desde el host destino, no desde la puerta."""
+    """One -L / -D: opened from the target host, not from the gateway."""
 
     def __init__(self, gw, dest_host, dest_port):
         self.gw = gw
@@ -416,8 +435,8 @@ class TunnelSession(asyncssh.SSHTCPSession):
 
     def connection_made(self, chan):
         self.chan = chan
-        self.sid, _ = self.gw._new_session("tunel", f"{self.dest[0]}:{self.dest[1]}")
-        self.gw.store.audit(self.gw.user["username"], "ssh.tunel",
+        self.sid, _ = self.gw._new_session("tunnel", f"{self.dest[0]}:{self.dest[1]}")
+        self.gw.store.audit(self.gw.user["username"], "ssh.tunnel",
                             f"{self.gw.host['name']} -> {self.dest[0]}:{self.dest[1]}", self.gw.ip)
         asyncio.ensure_future(self._open())
 
@@ -475,5 +494,5 @@ async def start(store, cfg):
         encoding=None, allow_scp=False, agent_forwarding=False, x11_forwarding=False,
         login_timeout=60, keepalive_interval=30, server_version="Nexo")
     fp = asyncssh.read_private_key(key_path).get_fingerprint()
-    log.info("Puerta SSH escuchando en %s:%s (huella %s)", cfg.ssh_bind, cfg.ssh_port, fp)
+    log.info("SSH gateway listening on %s:%s (fingerprint %s)", cfg.ssh_bind, cfg.ssh_port, fp)
     return server

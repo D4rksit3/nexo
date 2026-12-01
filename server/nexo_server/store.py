@@ -1,4 +1,4 @@
-"""Persistencia de Nexo Server: SQLite + cifrado de credenciales + contraseñas + 2FA (TOTP)."""
+"""Nexo Server storage: SQLite + credential encryption + passwords + 2FA (TOTP)."""
 import base64
 import hashlib
 import hmac
@@ -97,8 +97,25 @@ CREATE INDEX IF NOT EXISTS idx_sessions_started ON sessions(started);
 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit(ts);
 """
 
+# Audit codes and actors written by versions up to 1.1.1 (in Spanish), renamed on startup.
+LEGACY_ACTIONS = {
+    "web.login_fallido": "web.login_failed", "app.login_fallido": "app.login_failed",
+    "ssh.login_fallido": "ssh.login_failed", "ssh.denegado": "ssh.denied", "tunel.denegado": "tunnel.denied",
+    "ssh.tunel": "ssh.tunnel", "ssh.llave_distinta": "ssh.host_key_mismatch", "2fa.activado": "2fa.enabled",
+    "password.cambiada": "password.changed", "grabaciones.purga": "recordings.purge",
+    "admin.crear_usuario": "admin.create_user", "admin.editar_usuario": "admin.edit_user",
+    "admin.eliminar_usuario": "admin.delete_user", "admin.bloquear": "admin.block",
+    "admin.desbloquear": "admin.unblock", "admin.crear_equipo": "admin.create_team",
+    "admin.eliminar_equipo": "admin.delete_team", "admin.crear_host": "admin.create_host",
+    "admin.editar_host": "admin.edit_host", "admin.eliminar_host": "admin.delete_host",
+    "admin.dar_acceso": "admin.grant_access", "admin.quitar_acceso": "admin.revoke_access",
+    "admin.olvidar_huella": "admin.forget_fingerprint", "admin.importar_hosts": "admin.import_hosts",
+    "admin.cortar_sesion": "admin.kill_session", "admin.ver_grabacion": "admin.view_recording",
+}
+LEGACY_ACTORS = {"sistema": "system", "consola": "console"}
 
-# --- contraseñas (scrypt, stdlib) ------------------------------------------
+
+# --- passwords (scrypt, stdlib) ---------------------------------------------
 def hash_password(pw):
     salt = secrets.token_bytes(16)
     n, r, p = 2 ** 15, 8, 1
@@ -118,15 +135,15 @@ def verify_password(pw, stored):
         return False
 
 
-# Hash fijo para comparar cuando el usuario no existe (evita distinguir usuarios por tiempo).
+# Fixed hash to compare against when the user does not exist (no user enumeration by timing).
 _DUMMY_HASH = hash_password(secrets.token_urlsafe(16))
 
 
 def password_policy(pw):
     if len(pw) < 10:
-        return "La contraseña debe tener al menos 10 caracteres"
+        return "The password must be at least 10 characters long"
     if pw.lower() == pw or pw.upper() == pw or not any(c.isdigit() for c in pw):
-        return "Usa mayúsculas, minúsculas y al menos un número"
+        return "Use upper case, lower case and at least one number"
     return None
 
 
@@ -144,7 +161,7 @@ def _hotp(secret, counter):
 
 
 def totp_match(secret, code, last_step=0, now=None, window=1):
-    """Devuelve el paso (step) válido o None. No acepta reutilizar un código ya usado."""
+    """Return the valid time step, or None. A code that was already used is not accepted again."""
     code = (code or "").strip().replace(" ", "")
     if not secret or len(code) != 6 or not code.isdigit():
         return None
@@ -161,7 +178,7 @@ def totp_uri(secret, username, issuer):
             f"&issuer={quote(issuer)}&algorithm=SHA1&digits=6&period=30")
 
 
-# --- base de datos -----------------------------------------------------------
+# --- database ----------------------------------------------------------------
 class Store:
     def __init__(self, data_dir):
         self.data_dir = data_dir
@@ -169,10 +186,10 @@ class Store:
         try:
             os.chmod(data_dir, 0o700)
         except PermissionError:
-            pass  # volumen creado por la plataforma (TrueNAS, Kubernetes…) con otro dueño
+            pass  # volume created by the platform (TrueNAS, Kubernetes...) with another owner
         if not os.access(data_dir, os.W_OK):
-            raise SystemExit(f"Nexo Server no puede escribir en {data_dir} (uid {os.getuid()}). "
-                             "Dale ese dueño a la carpeta de datos o corre el contenedor con el uid que la posee.")
+            raise SystemExit(f"Nexo Server cannot write to {data_dir} (uid {os.getuid()}). "
+                             "Give the data folder that owner, or run the container with the uid that owns it.")
         os.makedirs(os.path.join(data_dir, "recordings"), mode=0o700, exist_ok=True)
         self.key = self._master_key()
         self.lock = threading.RLock()
@@ -182,10 +199,18 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self):
+        for old, new in LEGACY_ACTIONS.items():
+            self.db.execute("UPDATE audit SET action = ? WHERE action = ?", (new, old))
+        for old, new in LEGACY_ACTORS.items():
+            self.db.execute("UPDATE audit SET actor = ? WHERE actor = ?", (new, old))
+        self.db.execute("UPDATE sessions SET kind = 'tunnel' WHERE kind = 'tunel'")
 
     def _master_key(self):
-        """La llave que cifra las credenciales de los hosts. Por orden: NEXO_MASTER_KEY (base64),
-        NEXO_MASTER_KEY_FILE (secreto de Docker) o, si no hay ninguna, master.key en la carpeta de datos."""
+        """The key that encrypts host credentials. In order: NEXO_MASTER_KEY (base64),
+        NEXO_MASTER_KEY_FILE (Docker secret) or, if neither is set, master.key in the data folder."""
         env = os.environ.get("NEXO_MASTER_KEY", "").strip()
         src = "NEXO_MASTER_KEY"
         kf = os.environ.get("NEXO_MASTER_KEY_FILE", "").strip()
@@ -198,7 +223,7 @@ class Store:
             except ValueError:
                 key = b""
             if len(key) != 32:
-                raise SystemExit(f"{src} debe ser 32 bytes en base64 (genera una con: python -m nexo_server gen-key)")
+                raise SystemExit(f"{src} must be 32 bytes in base64 (generate one with: python -m nexo_server gen-key)")
             self.key_external = True
             return key
         self.key_external = False
@@ -210,7 +235,7 @@ class Store:
         with open(path, "rb") as f:
             return f.read()
 
-    # cifrado de credenciales de hosts (AES-256-GCM; el id del host va como dato asociado)
+    # host credential encryption (AES-256-GCM; the host id is the associated data)
     def seal(self, host_id, plaintext):
         nonce = secrets.token_bytes(12)
         return nonce + AESGCM(self.key).encrypt(nonce, plaintext.encode(), f"host:{host_id}".encode())
@@ -221,7 +246,7 @@ class Store:
         return AESGCM(self.key).decrypt(blob[:12], blob[12:], f"host:{host_id}".encode()).decode()
 
     def check_key(self):
-        """Comprueba que la llave descifra las credenciales guardadas (evita arrancar con otra llave)."""
+        """Check that the key decrypts the stored credentials (refuse to start with a different key)."""
         row = self.one("SELECT id, secret FROM hosts WHERE secret IS NOT NULL LIMIT 1")
         if row is None:
             return True
@@ -232,7 +257,7 @@ class Store:
             return False
 
     def purge_recordings(self, days):
-        """Borra las grabaciones con más de `days` días. Devuelve cuántas borró."""
+        """Delete recordings older than `days` days. Return how many were deleted."""
         if days <= 0:
             return 0
         n = 0
@@ -263,7 +288,7 @@ class Store:
         self.run("INSERT INTO audit (ts, actor, action, detail, ip) VALUES (?,?,?,?,?)",
                  time.time(), actor, action, detail if isinstance(detail, str) else json.dumps(detail), ip)
 
-    # --- usuarios --------------------------------------------------------
+    # --- users -----------------------------------------------------------
     def user_by_name(self, username):
         return self.one("SELECT * FROM users WHERE username = ?", username)
 
@@ -276,23 +301,23 @@ class Store:
             username.strip(), full_name.strip(), hash_password(password), role, 1 if must_change else 0, time.time())
 
     def check_login(self, username, password, totp_code=None, require_totp=True):
-        """(usuario, error). Con require_totp, el 2FA es obligatorio si está activado."""
+        """(user, error). With require_totp, 2FA is required when it is enabled."""
         u = self.user_by_name(username or "")
         if u is None:
             verify_password(password or "", _DUMMY_HASH)
-            return None, "Usuario o contraseña incorrectos"
+            return None, "Wrong username or password"
         if not verify_password(password or "", u["pw_hash"]):
-            return None, "Usuario o contraseña incorrectos"
+            return None, "Wrong username or password"
         if u["disabled"]:
-            return None, "Cuenta bloqueada. Contacta al administrador."
+            return None, "Account blocked. Contact the administrator."
         if require_totp and u["totp_enabled"]:
             step = totp_match(u["totp_secret"], totp_code, u["totp_last_step"])
             if step is None:
-                return None, "Código 2FA incorrecto"
+                return None, "Wrong 2FA code"
             self.run("UPDATE users SET totp_last_step = ? WHERE id = ?", step, u["id"])
         return u, None
 
-    # --- tokens (sesión web y app) ---------------------------------------
+    # --- tokens (web session and app) ------------------------------------
     def issue_token(self, user_id, kind, hours, client=""):
         raw = ("nxt_" if kind == "app" else "nxw_") + secrets.token_urlsafe(32)
         csrf = secrets.token_urlsafe(24)
@@ -319,9 +344,9 @@ class Store:
     def revoke_user_tokens(self, user_id):
         self.run("DELETE FROM tokens WHERE user_id = ?", user_id)
 
-    # --- permisos --------------------------------------------------------
+    # --- permissions-----------------------------------------------------
     def perms(self, user_id, host_id):
-        """Permisos efectivos (unión de los del usuario y sus equipos)."""
+        """Effective permissions (union of the user's and their teams')."""
         rows = self.q("""
             SELECT g.shell, g.sftp, g.tunnel FROM grants g
             WHERE g.host_id = ? AND (

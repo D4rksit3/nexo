@@ -4,344 +4,359 @@
 
 <h1 align="center">Nexo</h1>
 
+**English** · [Español](README.es.md)
+
 <p align="center">
-  <b>Cliente SSH · SFTP · túneles · RDP · bases de datos</b> con bóveda cifrada, y <b>Nexo Server</b>: un servidor de acceso
-  autoalojado para que tu organización controle quién entra a qué servidor <b>sin entregar llaves</b>.
+  <b>SSH · SFTP · tunnels · RDP · database client</b> with an encrypted vault, plus <b>Nexo Server</b>: a self-hosted
+  access server that lets your organization control who can reach which server <b>without handing out keys</b>.
 </p>
 
 <p align="center">
   <a href="https://snapcraft.io/nexo">
-    <img alt="Disponible en la Snap Store" src="https://snapcraft.io/static/images/badges/es/snap-store-black.svg" height="56">
+    <img alt="Get it from the Snap Store" src="https://snapcraft.io/static/images/badges/en/snap-store-black.svg" height="56">
   </a>
   &nbsp;
   <a href="https://apps.microsoft.com/detail/9pdvlkh7q281?mode=direct">
-    <img alt="Obtener en Microsoft Store" src="https://get.microsoft.com/images/es%20dark.svg" height="56">
+    <img alt="Get it from Microsoft Store" src="https://get.microsoft.com/images/en-us%20dark.svg" height="56">
   </a>
 </p>
 
 <p align="center">
-  <img src="docs/img/nexo-todo-en-uno.png" alt="Nexo: todas las funciones en una imagen" width="960">
+  <img src="docs/img/nexo-todo-en-uno.png" alt="Nexo: every feature in one picture" width="960">
 </p>
 
 ---
 
-## Índice
+## Contents
 
-1. [Qué es Nexo](#1-qué-es-nexo)
-2. [Capturas](#2-capturas)
-3. [Instalar la app de escritorio (paso a paso)](#3-instalar-la-app-de-escritorio-paso-a-paso)
-4. [Montar Nexo Server para tu organización (paso a paso)](#4-montar-nexo-server-para-tu-organización-paso-a-paso)
-5. [Cómo se conectan los usuarios](#5-cómo-se-conectan-los-usuarios)
-6. [Operación diaria: bloquear, auditar, grabaciones](#6-operación-diaria-bloquear-auditar-grabaciones)
-7. [Respaldos y actualizaciones](#7-respaldos-y-actualizaciones)
-8. [Referencia: variables y puertos](#8-referencia-variables-y-puertos)
-9. [Modelo de seguridad](#9-modelo-de-seguridad)
-10. [Limitaciones conocidas](#10-limitaciones-conocidas)
-11. [Licencia](#11-licencia)
+1. [What is Nexo](#1-what-is-nexo)
+2. [Screenshots](#2-screenshots)
+3. [Installing the desktop app (step by step)](#3-installing-the-desktop-app-step-by-step)
+4. [Deploying Nexo Server for your organization (step by step)](#4-deploying-nexo-server-for-your-organization-step-by-step)
+5. [How users connect](#5-how-users-connect)
+6. [Day-to-day operations: blocking, auditing, recordings](#6-day-to-day-operations-blocking-auditing-recordings)
+7. [Backups and upgrades](#7-backups-and-upgrades)
+8. [Reference: environment variables and ports](#8-reference-environment-variables-and-ports)
+9. [Security model](#9-security-model)
+10. [Known limitations](#10-known-limitations)
+11. [License](#11-license)
 
 ---
 
-## 1. Qué es Nexo
+## 1. What is Nexo
 
-Nexo tiene dos piezas que puedes usar juntas o por separado:
+Nexo has two parts that you can use together or on their own:
 
-| Pieza | Para quién | Qué hace |
+| Part | Who it's for | What it does |
 |---|---|---|
-| **App Nexo** (escritorio, Linux) | Cualquier persona que administra servidores | Hosts, llaves, terminal con pantalla dividida, SFTP, túneles y RDP. Todo se guarda en una bóveda local cifrada. |
-| **Nexo Server** (Docker) | Organizaciones | Guarda las credenciales de los servidores y da acceso por persona o equipo, con 2FA, bloqueo inmediato, grabación de sesiones y auditoría. |
+| **Nexo app** (desktop, Linux) | Anyone who manages servers | Hosts, keys, split-screen terminal, SFTP, tunnels and RDP. Everything is stored in an encrypted local vault. |
+| **Nexo Server** (Docker) | Organizations | Stores server credentials and grants access per person or per team, with 2FA, instant blocking, session recording and auditing. |
 
 ```
-  App Nexo / ssh (cada persona)        Nexo Server (Docker)                         Tus servidores
+  Nexo app / ssh (each person)         Nexo Server (Docker)                         Your servers
   ─────────────────────────────        ─────────────────────────────────            ──────────────
-  usuario + contraseña + 2FA     ──▶   API: valida y entrega un token temporal
-  terminal / sftp / túnel        ──▶   Puerta SSH :2222 ── abre la sesión con  ──▶  web-01
-                                         · revisa permisos   credenciales que       db-01
-                                         · graba la sesión   nunca salen de aquí    erp-prod
-  Administrador (navegador)      ──▶   Panel web: usuarios, hosts, permisos, bloqueo,
-                                         sesiones en vivo, grabaciones y auditoría
+  user + password + 2FA          ──▶   API: validates and issues a short-lived token
+  terminal / sftp / tunnel       ──▶   SSH gateway :2222 ── opens the session  ──▶  web-01
+                                         · checks permissions  with credentials     db-01
+                                         · records the session that never leave     erp-prod
+                                                               the server
+  Administrator (browser)        ──▶   Web panel: users, hosts, permissions, blocking,
+                                         live sessions, recordings and audit log
 ```
 
-**Funciones principales**
+**Key features**
 
-- 🔐 **Bóveda cifrada** (AES-256-GCM + scrypt) con contraseña maestra y autobloqueo.
-- 🖥️ **Terminal** con pestañas y **pantalla dividida**: arrastra una pestaña al borde de otra terminal
-  para ponerla al costado.
-- 📁 **SFTP en dos paneles**: a la izquierda tus archivos, a la derecha los del servidor. Arrastra de un
-  lado a otro, o usa **Subir →** / **← Bajar**; pregunta antes de reemplazar y se puede cancelar. Los
-  archivos remotos se editan con tu editor y se suben solos al guardar.
-- 🔀 **Túneles** locales, remotos y SOCKS; **saltos** por bastión con llave o contraseña.
-- 🪟 **RDP** dentro de la app, en una pestaña: sin programas externos (motor [aardwolf](https://github.com/skelsec/aardwolf), MIT). NLA, portapapeles de texto, pantalla completa y Ctrl+Alt+Supr. Se ajusta solo al tamaño de la ventana. Opción de **Remote Credential Guard** por host (entras con Kerberos y la contraseña no viaja al servidor), en Windows y en Linux, sin FreeRDP.
-- 🗄️ **Bases de datos**: PostgreSQL, MySQL/MariaDB, SQL Server, MongoDB y Redis, con árbol de objetos,
-  editor con resaltado, resultados en tabla, exportación a CSV, modo **solo lectura** y **túnel SSH
-  automático**.
-- 🔑 **Llaves SSH**: genera e importa; se cargan en un agente propio y nunca se escriben
-  descifradas en disco.
-- 🏢 **Organizaciones**: te conectas a un Nexo Server y ves solo lo que te asignaron.
-- 📁 **Grupos en árbol**: subcarpetas dentro de cada grupo, que se mueven arrastrando su encabezado.
-- 📥 **Importa tus conexiones** de MobaXterm, mRemoteNG (con sus contraseñas), PuTTY/KiTTY, Remmina,
-  archivos `.rdp` y `~/.ssh/config`. **Exporta** a un archivo `.nexo` cifrado para llevarlas a otro equipo.
-- ⌨️ Paleta de comandos (`Ctrl+K`), grupos con iconos, 14 temas y colores de acento. `Ctrl+D` cierra la pestaña, como en cualquier terminal.
+- 🔐 **Encrypted vault** (AES-256-GCM + scrypt) with a master password and auto-lock.
+- 🖥️ **Terminal** with tabs and **split screen**: drag a tab onto the edge of another terminal to place
+  it alongside.
+- 📁 **Dual-pane SFTP**: your files on the left, the server's on the right. Drag from one side to the
+  other, or use **Upload →** / **← Download**; it asks before overwriting and transfers can be cancelled.
+  Remote files open in your editor and are uploaded automatically when you save.
+- 🔀 **Tunnels**: local, remote and SOCKS; **jump hosts** (bastions) with key or password.
+- 🪟 **RDP** inside the app, in a tab, with no external programs (engine: [aardwolf](https://github.com/skelsec/aardwolf), MIT). NLA, text clipboard, full screen and Ctrl+Alt+Del. It resizes automatically to fit the window. Optional per-host **Remote Credential Guard** (you sign in with Kerberos and your password never reaches the server), on both Windows and Linux, without FreeRDP.
+- 🗄️ **Databases**: PostgreSQL, MySQL/MariaDB, SQL Server, MongoDB and Redis, with an object tree, a
+  syntax-highlighted editor, tabular results, CSV export, **read-only** mode and an **automatic SSH
+  tunnel**.
+- 🔑 **SSH keys**: generate or import them; they are loaded into Nexo's own agent and are never written
+  to disk unencrypted.
+- 🏢 **Organizations**: connect to a Nexo Server and see only what has been assigned to you.
+- 📁 **Nested groups**: subfolders inside each group, which you can move by dragging their header.
+- 📥 **Import your connections** from MobaXterm, mRemoteNG (including passwords), PuTTY/KiTTY, Remmina,
+  `.rdp` files and `~/.ssh/config`. **Export** them to an encrypted `.nexo` file to take them to another machine.
+- ⌨️ Command palette (`Ctrl+K`), groups with icons, 14 themes and accent colors. `Ctrl+D` closes the tab, as in any terminal.
 
 ---
 
-## 2. Capturas
+## 2. Screenshots
 
-### App de escritorio
+### Desktop app
 
-| Inicio y hosts recientes | Paleta de comandos (`Ctrl+K`) |
+| Home and recent hosts | Command palette (`Ctrl+K`) |
 |---|---|
-| ![Inicio](docs/img/app-02-inicio.png) | ![Paleta](docs/img/app-04-paleta.png) |
+| ![Home](docs/img/app-02-inicio.png) | ![Palette](docs/img/app-04-paleta.png) |
 
-| Temas y colores de acento | Organizaciones (Nexo Server) |
+| Themes and accent colors | Organizations (Nexo Server) |
 |---|---|
-| ![Temas](docs/img/app-05-temas.png) | ![Organizaciones](docs/img/app-06-organizaciones.png) |
+| ![Themes](docs/img/app-05-temas.png) | ![Organizations](docs/img/app-06-organizaciones.png) |
 
-| Base de datos (PostgreSQL) | Base de datos (MongoDB) |
+| Database (PostgreSQL) | Database (MongoDB) |
 |---|---|
 | ![PostgreSQL](docs/img/app-08-postgres.png) | ![MongoDB](docs/img/app-09-mongodb.png) |
 
-### Panel web de Nexo Server
+### Nexo Server web panel
 
-| Resumen | Usuarios (bloquear con un clic) |
+| Overview | Users (block with one click) |
 |---|---|
-| ![Resumen](docs/img/web-03-resumen.png) | ![Usuarios](docs/img/web-04-usuarios.png) |
+| ![Overview](docs/img/web-03-resumen.png) | ![Users](docs/img/web-04-usuarios.png) |
 
-| Permisos por host | Grabación de una sesión |
+| Per-host permissions | Session recording playback |
 |---|---|
-| ![Permisos](docs/img/web-05-host-permisos.png) | ![Grabación](docs/img/web-07-grabacion.png) |
+| ![Permissions](docs/img/web-05-host-permisos.png) | ![Recording](docs/img/web-07-grabacion.png) |
 
 ---
 
-## 3. Instalar la app de escritorio (paso a paso)
+## 3. Installing the desktop app (step by step)
 
-> Probada en **Ubuntu 24.04 / 26.04**. Funciona en distribuciones con GTK 3 y VTE.
-> En **Windows 10 (21H2+) / 11** se instala con un asistente que la ejecuta sobre WSL2 (opción C).
+> Tested on **Ubuntu 24.04 / 26.04**. Works on distributions with GTK 3 and VTE.
+> On **Windows 10 (21H2+) / 11** it is installed with a setup wizard that runs it on WSL2 (option C).
+>
+> The desktop app's interface is currently in Spanish. Menu and button names below are given in English,
+> with the on-screen Spanish label in parentheses where it helps you find them.
 
-### Paso 1 — Descargar e instalar
+### Step 1 — Download and install
 
-**Opción A: paquete listo (recomendado)**
+**Option A: prebuilt package (recommended)**
 
-1. Entra a **[Releases](https://github.com/D4rksit3/nexo/releases/latest)** y descarga `nexo_<versión>_amd64.deb`.
-2. Instálalo (apt baja solo las dependencias):
+1. Go to **[Releases](https://github.com/D4rksit3/nexo/releases/latest)** and download `nexo_<version>_amd64.deb`.
+2. Install it (apt pulls in the dependencies automatically):
 
    ```bash
    sudo apt install ./nexo_*_amd64.deb
    ```
 
-**Opción B: generar el paquete desde el código**
+**Option B: build the package from source**
 
 ```bash
 git clone https://github.com/D4rksit3/nexo.git
 cd nexo
-./packaging/build-deb.sh            # crea dist/nexo_<versión>_<arquitectura>.deb (descarga aardwolf con pip)
+./packaging/build-deb.sh            # creates dist/nexo_<version>_<arch>.deb (downloads aardwolf with pip)
 sudo apt install ./dist/nexo_*_amd64.deb
 ```
 
-**Opción B2: Snap (App Center de Ubuntu)**
+**Option B2: Snap (Ubuntu App Center)**
 
 <a href="https://snapcraft.io/nexo">
-  <img alt="Disponible en la Snap Store" src="https://snapcraft.io/static/images/badges/es/snap-store-black.svg">
+  <img alt="Get it from the Snap Store" src="https://snapcraft.io/static/images/badges/en/snap-store-black.svg">
 </a>
 
 ```bash
 sudo snap install nexo
 ```
 
-También aparece buscando «Nexo» en el **App Center**. El snap trae todo dentro: ssh, sshpass,
-el motor RDP, los controladores de bases de datos y las fuentes. Se actualiza solo. Diferencias con el `.deb`:
+You can also find it by searching for "Nexo" in the **App Center**. The snap bundles everything: ssh,
+sshpass, the RDP engine, the database drivers and the fonts. It updates itself. Differences from the `.deb`:
 
-- Corre aislado: no ve tus carpetas ocultas. «Importar `~/.ssh/config`» y «Importar llave» abren el
-  selector de archivos para que elijas el archivo (pulsa `Ctrl+H` para ver las carpetas ocultas).
-- Su bóveda es independiente de la del `.deb` (`~/snap/nexo/`). Si cambias de una a otra, vuelve a
-  importar tus hosts.
-- La **terminal local** también corre aislada. Para administrar tu propio equipo usa la terminal del sistema.
+- It runs sandboxed and cannot see your hidden folders. "Import `~/.ssh/config`" (*Importar `~/.ssh/config`*) and "Import key" (*Importar llave*) open a
+  file chooser so you can pick the file (press `Ctrl+H` to show hidden folders).
+- Its vault is separate from the `.deb` one (`~/snap/nexo/`). If you switch from one to the other,
+  import your hosts again.
+- The **local terminal** is sandboxed too. To manage your own machine, use your system terminal.
 
-Para generar el snap desde el código: `snapcraft pack` (necesita `snapcraft` y LXD).
+To build the snap from source: `snapcraft pack` (requires `snapcraft` and LXD).
 
-**Opción C: Windows 10 (21H2 o superior) / 11**
+**Option C: Windows 10 (21H2 or later) / 11**
 
-Nexo usa componentes de Linux (la terminal VTE, `sshpass`, `ssh-agent`), así que en Windows corre
-dentro de **WSL2**. Las ventanas se muestran como las de cualquier programa de Windows gracias a WSLg.
-El instalador lo prepara todo:
+Nexo relies on Linux components (the VTE terminal, `sshpass`, `ssh-agent`), so on Windows it runs
+inside **WSL2**. Thanks to WSLg, its windows look like those of any other Windows program.
+The installer sets everything up:
 
-1. En **[Releases](https://github.com/D4rksit3/nexo/releases/latest)** descarga `NexoSetup-<versión>.exe`.
-2. Ejecútalo. Windows puede mostrar *«Windows protegió su PC»* porque el instalador no está firmado:
-   pulsa **Más información → Ejecutar de todas formas**.
-3. El asistente:
-   - activa **WSL** si no lo tienes. Pide permiso de administrador y **reiniciar**; al volver a
-     iniciar sesión la instalación continúa sola;
-   - descarga **Ubuntu 24.04 oficial para WSL** (unos 350 MB, solo la primera vez) y comprueba su
-     **SHA256**;
-   - crea una distribución WSL propia llamada **«Nexo»**, sin tocar otras que ya tengas, e instala
-     la app dentro.
-4. Abre **Nexo** desde el menú Inicio.
+1. From **[Releases](https://github.com/D4rksit3/nexo/releases/latest)** download `NexoSetup-<version>.exe`.
+2. Run it. Windows may show *"Windows protected your PC"* because the installer is not signed:
+   click **More info → Run anyway**.
+3. The wizard:
+   - enables **WSL** if you don't have it. This requires administrator rights and a **reboot**; once you
+     sign back in, the installation resumes on its own;
+   - downloads the **official Ubuntu 24.04 for WSL** image (about 350 MB, first time only) and verifies
+     its **SHA256**;
+   - creates a dedicated WSL distribution called **"Nexo"**, without touching any others you may have,
+     and installs the app inside it.
+4. Open **Nexo** from the Start menu.
 
-- **Actualizar:** ejecuta el `NexoSetup` de la versión nueva; conserva tu bóveda.
-- **Desinstalar:** *Configuración → Aplicaciones → Nexo*. Antes de borrar, guarda una copia de la
-  bóveda (sigue cifrada) en `Documentos\Nexo-respaldo-<fecha>.tar.gz`.
-- **Sin instalador:** `nexo-windows-<versión>.zip` trae lo mismo; descomprímelo y ejecuta
+- **Update:** run the `NexoSetup` of the new version; your vault is kept.
+- **Uninstall:** *Settings → Apps → Nexo*. Before removing anything, it saves a copy of the vault
+  (still encrypted) to `Documentos\Nexo-respaldo-<fecha>.tar.gz` (in your Documents folder).
+- **Without the installer:** `nexo-windows-<version>.zip` contains the same thing; unzip it and run
   `Instalar-Nexo.cmd`.
-- **Dónde quedan tus datos:** `\\wsl$\Nexo\home\nexo\.local\share\nexo`. Registro de instalación:
+- **Where your data lives:** `\\wsl$\Nexo\home\nexo\.local\share\nexo`. Installation log:
   `%LOCALAPPDATA%\Nexo\instalacion.log`.
 
-Para generar los paquetes de Windows desde Linux: `./packaging/build-windows.sh` (necesita Docker).
+To build the Windows packages from Linux: `./packaging/build-windows.sh` (requires Docker).
 
-En Linux, recomendado para todas las funciones: `sudo apt install sshpass`. Sirve para
-contraseñas y organizaciones. El RDP ya viene dentro de Nexo.
+On Linux, recommended for full functionality: `sudo apt install sshpass`. It is used for password
+logins and organizations. RDP is already built into Nexo.
 
-### Paso 2 — Abrir Nexo y crear tu bóveda
+### Step 2 — Open Nexo and create your vault
 
-Abre **Nexo** desde el menú de aplicaciones o escribe `nexo` en una terminal. La primera vez te pide
-crear una **contraseña maestra**: cifra todo lo que guardes y **no se puede recuperar** si la olvidas.
+Open **Nexo** from the applications menu or type `nexo` in a terminal. On first launch it asks you to
+create a **master password**: it encrypts everything you store and **cannot be recovered** if you forget it.
 
-<img src="docs/img/app-01-bloqueo.png" alt="Crear bóveda" width="720">
+<img src="docs/img/app-01-bloqueo.png" alt="Create vault" width="720">
 
-### Paso 3 — Agregar tus servidores
+### Step 3 — Add your servers
 
-- **Uno por uno:** botón **+** del panel *Hosts*. Eliges protocolo (SSH o RDP), dirección, usuario,
-  llave o contraseña, grupo e icono.
-- **Todos de una vez:** menú de ajustes → **Importar conexiones…**. Trae tus hosts de MobaXterm
-  (`.mxtsessions`), mRemoteNG (`confCons.xml`), PuTTY/KiTTY, Remmina, archivos `.rdp`, `~/.ssh/config`
-  (con sus llaves) o un archivo `.nexo`. Quedan en una carpeta con el nombre de la app, con sus subcarpetas.
-- **Llevarlos a otro equipo:** menú de ajustes → **Exportar conexiones…** guarda todo (o una carpeta) en un
-  archivo `.nexo`, cifrado con la contraseña que elijas. Se abre en Nexo para Linux o Windows.
+- **One at a time:** the **+** button in the *Hosts* panel. Choose the protocol (SSH or RDP), address,
+  user, key or password, group and icon.
+- **All at once:** settings menu → **Import connections…** (*Importar conexiones…*). It brings in your hosts from MobaXterm
+  (`.mxtsessions`), mRemoteNG (`confCons.xml`), PuTTY/KiTTY, Remmina, `.rdp` files, `~/.ssh/config`
+  (with its keys) or a `.nexo` file. They are placed in a folder named after the source app, keeping their subfolders.
+- **Move them to another machine:** settings menu → **Export connections…** (*Exportar conexiones…*) saves everything (or a single
+  folder) to a `.nexo` file, encrypted with a password of your choice. It can be opened in Nexo on Linux or Windows.
 
-<img src="docs/img/app-07-nuevo-host.png" alt="Nuevo host" width="720">
+<img src="docs/img/app-07-nuevo-host.png" alt="New host" width="720">
 
-### Paso 4 — Conectar
+### Step 4 — Connect
 
-- Haz **doble clic** en un host o usa **`Ctrl+K`** y escribe su nombre.
-- **Dividir la pantalla:** arrastra una pestaña al borde izquierdo, derecho, superior o inferior de la
-  terminal. También sirve `Ctrl+Shift+E` (derecha) o `Ctrl+Shift+O` (abajo).
-- **SFTP:** botón de carpeta en cada host, o en la barra de una terminal SSH abierta. Se abre en dos
-  paneles: **Este equipo** (izquierda) y el servidor (derecha).
-  - Arrastra archivos o carpetas de un panel al otro; si los sueltas sobre una carpeta, van dentro.
-  - **Subir →** (`Ctrl+→`) y **← Bajar** (`Ctrl+←`) copian la selección a la carpeta abierta del otro lado.
-  - Si algo ya existe, eliges **Reemplazar** u **Omitir existentes**. Lo que se cancela o se corta no
-    deja archivos a medias: se transfiere con nombre temporal y se renombra al terminar.
-  - En **Este equipo**, eliminar manda a la **papelera**; `Ctrl+H` muestra los ocultos.
-  - Los archivos del servidor que abres se suben solos al guardar.
-- **Ocultar el panel** y ver solo la consola: `F9`.
+- **Double-click** a host, or press **`Ctrl+K`** and type its name.
+- **Split the screen:** drag a tab to the left, right, top or bottom edge of the terminal. You can also
+  use `Ctrl+Shift+E` (right) or `Ctrl+Shift+O` (below).
+- **SFTP:** the folder button on each host, or in the toolbar of an open SSH terminal. It opens in two
+  panes: **This computer** (*Este equipo*, left) and the server (right).
+  - Drag files or folders from one pane to the other; drop them on a folder to put them inside it.
+  - **Upload →** (*Subir →*, `Ctrl+→`) and **← Download** (*← Bajar*, `Ctrl+←`) copy the selection to the folder open on the other side.
+  - If something already exists, choose **Replace** (*Reemplazar*) or **Skip existing** (*Omitir existentes*). Cancelled or interrupted
+    transfers never leave half-written files: data is transferred under a temporary name and renamed when done.
+  - In **This computer**, deleting sends files to the **trash**; `Ctrl+H` shows hidden files.
+  - Server files you open are uploaded automatically when you save them.
+- **Hide the side panel** and show only the console: `F9`.
 
-### Paso 5 — Bases de datos
+### Step 5 — Databases
 
-1. Botón **+** → en **Protocolo** elige el motor: PostgreSQL, MySQL/MariaDB, SQL Server, MongoDB o Redis.
-   El puerto se completa solo.
-2. Escribe la dirección, el usuario y la contraseña. En la pestaña **Base de datos** indica la base
-   inicial y, si quieres, activa:
-   - **Solo lectura:** recomendado para producción. Bloquea `INSERT`, `UPDATE`, `DELETE`, `$out`, `SET`
-     y otras escrituras.
-   - **TLS/SSL:** si el servidor lo exige.
-   - **Base de autenticación** (solo MongoDB): normalmente `admin`.
-3. Si la base **no está expuesta** a tu red, elige en **«Saltar por»** un host SSH que sí llegue a
-   ella. Nexo abre un túnel automático al conectar y lo cierra al salir. Puede ser un host de tu
-   organización con permiso de túneles.
-4. Doble clic: a la izquierda aparecen bases, esquemas, tablas, colecciones o claves. Doble clic en
-   una tabla muestra sus filas; **`Ctrl+Enter`** ejecuta la consulta (o lo que tengas seleccionado).
+1. **+** button → under **Protocol** (*Protocolo*) choose the engine: PostgreSQL, MySQL/MariaDB, SQL Server, MongoDB or Redis.
+   The port is filled in automatically.
+2. Enter the address, user and password. On the **Database** tab (*Base de datos*), set the initial database and,
+   optionally, enable:
+   - **Read-only** (*Solo lectura*): recommended for production. Blocks `INSERT`, `UPDATE`, `DELETE`, `$out`, `SET`
+     and other writes.
+   - **TLS/SSL:** if the server requires it.
+   - **Authentication database** (*Base de autenticación*, MongoDB only): usually `admin`.
+3. If the database is **not reachable** from your network, pick an SSH host that can reach it under
+   **"Jump via"** (*Saltar por*). Nexo opens a tunnel automatically when you connect and closes it when you leave. It can
+   be a host from your organization that has tunnel permission.
+4. Double-click: databases, schemas, tables, collections or keys appear on the left. Double-click a
+   table to see its rows; **`Ctrl+Enter`** runs the query (or whatever you have selected).
 
-| Motor | Qué escribes en el editor |
+| Engine | What you type in the editor |
 |---|---|
-| PostgreSQL / MySQL / SQL Server | SQL normal; varias sentencias separadas por `;` |
-| MongoDB | Un filtro JSON para la colección elegida, o `coleccion.find({...})`, `coleccion.count({...})`, `coleccion.aggregate([...])` |
-| Redis | Un comando por línea: `GET clave`, `HGETALL usuario:1`, `SCAN 0 MATCH sesion:*` |
+| PostgreSQL / MySQL / SQL Server | Plain SQL; multiple statements separated by `;` |
+| MongoDB | A JSON filter for the selected collection, or `coleccion.find({...})`, `coleccion.count({...})`, `coleccion.aggregate([...])` (where `coleccion` is your collection name) |
+| Redis | One command per line: `GET clave`, `HGETALL usuario:1`, `SCAN 0 MATCH sesion:*` |
 
-Los controladores se instalan con el paquete (recomendados). Si te falta alguno, la app te dice cuál:
-`sudo apt install python3-psycopg2 python3-pymysql python3-pymssql python3-pymongo python3-redis`.
+The drivers are installed with the package (as recommended dependencies). If one is missing, the app
+tells you which: `sudo apt install python3-psycopg2 python3-pymysql python3-pymssql python3-pymongo python3-redis`.
 
-### Actualizaciones
+### Updates
 
-Al abrirse, y luego cada 12 horas, Nexo consulta en GitHub si hay una versión nueva. Si la hay, aparece
-el botón **«Actualización x.y.z»** en la barra superior. El aviso explica qué cambió y cómo actualizar
-según cómo lo instalaste:
+On startup, and every 12 hours after that, Nexo checks GitHub for a new version. If there is one, an
+**"Update x.y.z"** (*Actualización x.y.z*) button appears in the top bar. The notice explains what changed and how to update,
+depending on how you installed it:
 
-- **Snap:** cierra Nexo y vuelve a abrirlo, o ejecuta `sudo snap refresh nexo`.
-- **`.deb`:** trae el comando para copiar y pegar.
-- **Windows:** trae el enlace al instalador nuevo.
+- **Snap:** close Nexo and open it again, or run `sudo snap refresh nexo`.
+- **`.deb`:** shows the command to copy and paste.
+- **Windows:** links to the new installer.
 
-**Panel «Versiones»** (el cohete al pie de la barra lateral; se ilumina cuando hay algo nuevo): lista
-todas las versiones publicadas en GitHub con su fecha y novedades, y marca cuál tienes instalada.
+**"Versions" panel** (*Versiones*; the rocket at the bottom of the sidebar; it lights up when there is something new):
+lists every version published on GitHub with its date and release notes, and marks the one you have installed.
 
-- **Nueva:** botón **Actualizar** con el comando para tu tipo de instalación.
-- **Anterior:** **Volver a esta**, por si una versión te da problemas (en `.deb` usa `--allow-downgrades`;
-  en snap, `sudo snap revert nexo`).
-- Si instalaste desde GitHub, cada versión trae su **descarga directa** (`.deb`, o `.exe`/`.zip` en Windows).
+- **Newer:** an **Update** (*Actualizar*) button with the command for your install type.
+- **Older:** **Go back to this one** (*Volver a esta*), in case a version gives you trouble (on `.deb` this uses
+  `--allow-downgrades`; on snap, `sudo snap revert nexo`).
+- If you installed from GitHub, each version has a **direct download** (`.deb`, or `.exe`/`.zip` on Windows).
 
-La consulta es una petición anónima a la API pública de GitHub; no envía nada de tu bóveda ni de tu
-equipo. Se desactiva en **Ajustes → Avisarme de actualizaciones**, y **Ajustes → Buscar
-actualizaciones** la lanza a mano.
+The check is an anonymous request to GitHub's public API; it sends nothing from your vault or your
+machine. It can be turned off in **Settings → Notify me about updates** (*Ajustes → Avisarme de actualizaciones*), and
+**Settings → Check for updates** (*Ajustes → Buscar actualizaciones*) runs it manually.
 
 ---
 
-## 4. Montar Nexo Server para tu organización (paso a paso)
+## 4. Deploying Nexo Server for your organization (step by step)
 
-### Paso 1 — Requisitos
+Nexo Server is a single Docker container. It exposes two ports and keeps all of its state in one volume:
 
-- Un servidor Linux con **Docker** y **Docker Compose**. Basta 1 vCPU y 1 GB de RAM.
-- Que ese servidor **llegue por red** (o VPN) a los hosts que vas a administrar.
-- Un **dominio** y un proxy con **HTTPS** para el panel: Nginx, Nginx Proxy Manager, Traefik o Caddy.
+| What | Where |
+|---|---|
+| Web panel and API (HTTP) | port `8080` — publish it behind an HTTPS reverse proxy |
+| SSH gateway (used by the Nexo app and by any `ssh`/`sftp` client) | port `2222` — exposed directly, no HTTP proxy |
+| Persistent data (database, gateway host key, recordings) | volume mounted at `/data` |
+| Master key that encrypts host credentials | `NEXO_MASTER_KEY` environment variable (or `NEXO_MASTER_KEY_FILE`) |
 
-### Paso 2 — Descargar el docker-compose
+### Step 1 — Requirements
 
-La imagen está publicada en `ghcr.io/d4rksit3/nexo-server` (amd64 y arm64), así que no hace falta
-compilar nada:
+- A Linux server with **Docker** and **Docker Compose**. 1 vCPU and 1 GB of RAM are enough.
+- That server must have **network access** (directly or over VPN) to the hosts you are going to manage.
+- A **domain name** and a reverse proxy with **HTTPS** for the panel: Nginx, Nginx Proxy Manager, Traefik or Caddy.
+
+### Step 2 — Download the docker-compose file
+
+The image is published at `ghcr.io/d4rksit3/nexo-server` (amd64 and arm64), so there is nothing to
+build:
 
 ```bash
 mkdir nexo-server && cd nexo-server
 curl -fsSLO https://raw.githubusercontent.com/D4rksit3/nexo/main/server/docker-compose.yml
 ```
 
-> **TrueNAS SCALE:** *Apps → Discover Apps → Custom App → Install via YAML*, pega ese mismo archivo y
-> cambia el volumen por un dataset (`/mnt/<pool>/apps/nexo-server:/data`). Funciona con el usuario
-> `568` de TrueNAS: el contenedor solo necesita poder escribir en `/data`.
+> **TrueNAS SCALE:** *Apps → Discover Apps → Custom App → Install via YAML*, paste that same file and
+> replace the named volume with a dataset (`/mnt/<pool>/apps/nexo-server:/data`). It works with TrueNAS's
+> `568` user: the container only needs write access to `/data`.
 
-### Paso 3 — Configurar
+### Step 3 — Configure
 
-Primero genera la **llave maestra**, la que cifra las credenciales de tus servidores:
+First, generate the **master key**, which encrypts your servers' credentials:
 
 ```bash
-docker run --rm ghcr.io/d4rksit3/nexo-server:1.1.1 python -m nexo_server gen-key
+docker run --rm ghcr.io/d4rksit3/nexo-server:1.1.2 python -m nexo_server gen-key
 ```
 
-Guárdala en tu gestor de contraseñas, **fuera** del servidor: sin ella las credenciales no se pueden
-recuperar, y si queda en el mismo respaldo que la base, quien tenga el respaldo puede descifrarlas.
+Store it in your password manager, **off** the server: without it the credentials cannot be
+recovered, and if it ends up in the same backup as the database, anyone holding that backup can decrypt them.
 
-Después edita `docker-compose.yml` y cambia como mínimo estas variables:
+Then edit `docker-compose.yml` and change at least these variables:
 
 ```yaml
     environment:
-      NEXO_ORG_NAME: "Acme Corp"                     # nombre que verán los usuarios
-      NEXO_PUBLIC_HOST: "nexo.acme.com"              # dónde se conectan por SSH
-      NEXO_PUBLIC_URL: "https://nexo.acme.com"       # dirección del panel (con HTTPS)
-      NEXO_TRUST_PROXY: "1"                          # si está detrás de un proxy
-      NEXO_MASTER_KEY: "la-llave-de-gen-key"
+      NEXO_ORG_NAME: "Acme Corp"                     # name shown to users
+      NEXO_PUBLIC_HOST: "nexo.acme.com"              # hostname users connect to over SSH
+      NEXO_PUBLIC_URL: "https://nexo.acme.com"       # panel address (with HTTPS)
+      NEXO_TRUST_PROXY: "1"                          # if it runs behind a reverse proxy
+      NEXO_MASTER_KEY: "la-llave-de-gen-key"         # the key printed by gen-key
 ```
 
-En Docker Swarm o con *secrets* puedes usar `NEXO_MASTER_KEY_FILE=/run/secrets/nexo_key` en su lugar.
+With Docker Swarm or *secrets* you can use `NEXO_MASTER_KEY_FILE=/run/secrets/nexo_key` instead.
 
-Todas las opciones están en la [referencia](#8-referencia-variables-y-puertos).
+All options are listed in the [reference](#8-reference-environment-variables-and-ports).
 
-### Paso 4 — Levantar el servidor
+### Step 4 — Start the server
 
 ```bash
 docker compose up -d
 docker compose logs nexo
 ```
 
-En el registro verás la **contraseña temporal del primer administrador**:
+The log shows the **temporary password for the first administrator**:
 
 ```
 ================================================================
-  Nexo Server: primer administrador creado
-  usuario:    admin
-  contraseña: Xk3...            (temporal; se pide cambiarla y activar 2FA)
+  Nexo Server: first administrator created
+  username: admin
+  password: Xk3...   (temporary; you will be asked to change it and enable 2FA)
 ================================================================
 ```
 
-Comprueba que esté sano con `docker compose ps`, que debe mostrar `healthy`.
+Check that it is healthy with `docker compose ps`, which should show `healthy`.
 
-### Paso 5 — Publicar el panel con HTTPS
+### Step 5 — Publish the panel over HTTPS
 
-El panel escucha en el puerto `8080` del servidor. Publícalo con tu proxy, por ejemplo con **Nginx**:
+The panel listens on port `8080` of the server. Publish it through your reverse proxy, for example with **Nginx**:
 
 ```nginx
 server {
@@ -359,164 +374,167 @@ server {
 }
 ```
 
-Con **Nginx Proxy Manager**:
-1. *Proxy Hosts* → *Add Proxy Host*: dominio `nexo.acme.com`, destino `http://<IP-del-servidor>:8080`.
-2. Pestaña *SSL*: solicita un certificado de Let's Encrypt y activa *Force SSL*.
+With **Nginx Proxy Manager**:
+1. *Proxy Hosts* → *Add Proxy Host*: domain `nexo.acme.com`, forward to `http://<server-IP>:8080`.
+2. *SSL* tab: request a Let's Encrypt certificate and enable *Force SSL*.
 
-El **puerto `2222`** (puerta SSH) se expone directo, sin proxy HTTP. Ábrelo solo a quienes deban
-conectarse, idealmente por VPN o con una lista de IPs permitidas en el firewall.
+**Port `2222`** (the SSH gateway) is exposed directly, not through the HTTP proxy. Open it only to the
+people who need to connect, ideally over VPN or with an IP allowlist on your firewall.
 
-### Paso 6 — Primer ingreso del administrador
+### Step 6 — First administrator login
 
-El panel está en **español e inglés**: toma el idioma del navegador y se cambia con el selector
-**ES · EN**.
+The panel is available in **English and Spanish**: it follows the browser language and can be switched
+with the **ES · EN** selector.
 
-1. Abre `https://nexo.acme.com` y entra con `admin` y la contraseña temporal.
+1. Open `https://nexo.acme.com` and sign in as `admin` with the temporary password.
 
-   <img src="docs/img/web-01-login.png" alt="Ingreso" width="640">
+   <img src="docs/img/web-01-login.png" alt="Sign in" width="640">
 
-2. **Activa el 2FA**, que es obligatorio: escanea el código con Google Authenticator, Microsoft
-   Authenticator o similar, y escribe los 6 dígitos.
+2. **Enable 2FA**, which is mandatory: scan the code with Google Authenticator, Microsoft
+   Authenticator or a similar app, and enter the 6 digits.
 
-   <img src="docs/img/web-02-2fa.png" alt="Activar 2FA" width="640">
+   <img src="docs/img/web-02-2fa.png" alt="Enable 2FA" width="640">
 
-3. Cambia la contraseña temporal por una propia.
+3. Replace the temporary password with your own.
 
-### Paso 7 — Cargar los servidores
+### Step 7 — Add your servers
 
-**Hosts → + Nuevo host**:
-- **Nombre:** el que verán los usuarios (`erp-prod`).
-- **Dirección y puerto:** cómo llega Nexo Server a ese host.
-- **Usuario en el servidor:** la cuenta que usará la puerta (`deploy`, `ubuntu`…).
-- **Credencial:** la llave privada (sin frase) o la contraseña. Se guarda **cifrada** y **no se vuelve
-  a mostrar**.
-- **Grabar sesiones:** sí o no.
+**Hosts → + New host**:
+- **Name:** what users will see (`erp-prod`).
+- **Address and port:** how Nexo Server reaches that host.
+- **User on the server:** the account the gateway will log in as (`deploy`, `ubuntu`…).
+- **Credential:** the private key (without a passphrase) or the password. It is stored **encrypted** and
+  **never shown again**.
+- **Record sessions:** yes or no.
 
-La primera conexión fija la huella del servidor. Si después cambia, Nexo rechaza la conexión hasta
-que un administrador la revise.
+The first connection pins the server's host key fingerprint. If it changes later, Nexo refuses to connect
+until an administrator reviews it.
 
-**¿Ya los tienes en otra app?** **Hosts → Importar** trae las conexiones SSH de **MobaXterm**
-(`.mxtsessions` / `MobaXterm.ini`), **mRemoteNG** (`confCons.xml`, con sus contraseñas), **PuTTY** y
-**KiTTY** (`.reg`) y **Remmina**. Quedan en un grupo con el nombre de esa app y su árbol de carpetas.
-Como MobaXterm y PuTTY no exportan contraseñas ni llaves, puedes cargar una **credencial común** que
-se aplica a las que no traigan la suya, y dar acceso a un equipo en el mismo paso. Las repetidas se
-saltan, y las de RDP o VNC se informan pero no se importan, porque la puerta solo maneja SSH.
+**Already have them in another app?** **Hosts → Import** brings in SSH connections from **MobaXterm**
+(`.mxtsessions` / `MobaXterm.ini`), **mRemoteNG** (`confCons.xml`, including passwords), **PuTTY** and
+**KiTTY** (`.reg`) and **Remmina**. They land in a group named after that app, keeping its folder tree.
+Since MobaXterm and PuTTY don't export passwords or keys, you can provide a **shared credential** that is
+applied to any connection that doesn't bring its own, and grant a team access in the same step. Duplicates
+are skipped, and RDP or VNC connections are reported but not imported, because the gateway only handles SSH.
 
-### Paso 8 — Crear usuarios y equipos
+### Step 8 — Create users and teams
 
-- **Usuarios → Nuevo usuario:** se genera una contraseña temporal y una **invitación lista para
-  copiar**, con los enlaces para instalar la app (Snap Store y Microsoft Store), la dirección del panel
-  y los pasos. La contraseña se muestra **una sola vez** y no queda guardada en ningún lado: envíala
-  por un canal privado. En su primer ingreso al panel la persona la cambiará y activará su 2FA.
-- **Equipos:** agrupa personas (Soporte, Desarrollo, Proveedor X…) para dar permisos en bloque. Los
-  miembros se asignan al editar cada usuario.
+- **Users → New user:** generates a temporary password and a **ready-to-copy invitation** with the links
+  to install the app (Snap Store and Microsoft Store), the panel address and the steps to follow. The
+  password is shown **only once** and is not stored anywhere: send it over a private channel. On their
+  first login to the panel, the person changes it and enables 2FA.
+- **Teams:** group people (Support, Development, Vendor X…) to grant permissions in bulk. Members are
+  assigned when editing each user.
 
-<img src="docs/img/web-04-usuarios.png" alt="Usuarios" width="760">
+<img src="docs/img/web-04-usuarios.png" alt="Users" width="760">
 
-### Paso 9 — Dar acceso
+### Step 9 — Grant access
 
-En la ficha de cada host, **«Dar acceso a»** una persona o un equipo y marca los permisos:
+On each host's page, use **"Grant access to"** to pick a person or a team and tick the permissions:
 
-| Permiso | Permite |
+| Permission | Allows |
 |---|---|
-| **Terminal** | Sesión interactiva y comandos (grabados) |
-| **SFTP** | Transferir archivos |
-| **Túneles** | Reenvíos `-L` / `-D`, por ejemplo hacia una base de datos o un panel interno |
+| **Terminal** | Interactive session and commands (recorded) |
+| **SFTP** | File transfers |
+| **Tunnels** | `-L` / `-D` forwarding, for example to a database or an internal web panel |
 
-<img src="docs/img/web-05-host-permisos.png" alt="Permisos por host" width="760">
+<img src="docs/img/web-05-host-permisos.png" alt="Per-host permissions" width="760">
 
 ---
 
-## 5. Cómo se conectan los usuarios
+## 5. How users connect
 
-### Con la app Nexo (recomendado)
+### With the Nexo app (recommended)
 
-Cada persona necesita la app, que es gratuita: en **Ubuntu** desde la Snap Store
-(`sudo snap install nexo`) o el `.deb`, y en **Windows 10/11** desde la Microsoft Store o el
-instalador. El panel tiene una página pública, `https://nexo.acme.com/descargar`, que muestra primero
-la opción de su sistema y los pasos siguientes.
+Each person needs the app, which is free: on **Ubuntu** from the Snap Store
+(`sudo snap install nexo`) or the `.deb`, and on **Windows 10/11** from the Microsoft Store or the
+installer. The panel has a public page, `https://nexo.acme.com/download`, that shows the option for the
+visitor's operating system first, followed by the next steps.
 
-1. En la app, icono del **edificio** en la barra izquierda → **+ (Conectar a una organización)**.
-2. Escribe la URL del panel (`https://nexo.acme.com`), tu usuario, tu contraseña y el código 2FA.
-3. Aparecen los hosts que te asignaron, en su propio grupo. Doble clic para entrar; también puedes
-   abrir SFTP y dividir la pantalla como con cualquier host.
+1. In the app, click the **building** icon in the left sidebar → **+ (Connect to an organization)** (*Conectar a una organización*).
+2. Enter the panel URL (`https://nexo.acme.com`), your username, your password and your 2FA code.
+3. The hosts assigned to you appear in their own group. Double-click to connect; you can also open
+   SFTP and split the screen just like with any other host.
 
-<img src="docs/img/app-06-organizaciones.png" alt="Organizaciones en la app" width="760">
+<img src="docs/img/app-06-organizaciones.png" alt="Organizations in the app" width="760">
 
-La sesión de la app dura `NEXO_TOKEN_HOURS` horas (12 por defecto). Después pide de nuevo el 2FA.
+An app session lasts `NEXO_TOKEN_HOURS` hours (12 by default). After that it asks for 2FA again.
 
-Si alguien usa una versión de la app demasiado antigua para el servidor, el ingreso le responde
-con el enlace de descarga en vez de fallar sin explicación.
+If someone uses a version of the app that is too old for the server, the login responds with the
+download link instead of failing without explanation.
 
-### Con cualquier cliente SSH
+### With any SSH client
 
 ```bash
-ssh  -p 2222 usuario:erp-prod@nexo.acme.com                    # pide contraseña + código 2FA
-sftp -P 2222 usuario:erp-prod@nexo.acme.com
-ssh  -p 2222 -L 5433:127.0.0.1:5432 usuario:pg-main@nexo.acme.com   # túnel (si tiene permiso)
+ssh  -p 2222 alice:erp-prod@nexo.acme.com                    # asks for password + 2FA code
+sftp -P 2222 alice:erp-prod@nexo.acme.com
+ssh  -p 2222 -L 5433:127.0.0.1:5432 alice:pg-main@nexo.acme.com   # tunnel (if permitted)
 ```
 
-Cada usuario ve sus comandos exactos en la página **Mi acceso** del panel.
+The login format is `<nexo-user>:<host-name>@<NEXO_PUBLIC_HOST>` (`alice` above stands for your Nexo
+username). Each user sees their exact commands on the **My access** page of the panel.
 
 ---
 
-## 6. Operación diaria: bloquear, auditar, grabaciones
+## 6. Day-to-day operations: blocking, auditing, recordings
 
-- **Bloquear a alguien:** en *Usuarios* → **Bloquear**. Sus sesiones abiertas se cortan **en ese
-  momento** y sus tokens quedan anulados. No hace falta tocar llaves en ningún servidor.
-- **Quitar un acceso puntual:** en la ficha del host → **Quitar**.
-- **Sesiones:** quién está conectado ahora, desde qué IP y cuánto tráfico movió. Desde ahí puedes
-  **cortar** una sesión.
-- **Grabaciones:** botón **Ver grabación** para reproducir la terminal tal como la vio el usuario, o
-  descargarla en formato `.cast`.
-- **Auditoría:** ingresos, intentos fallidos, accesos denegados y cada cambio de administración.
+- **Block someone:** *Users* → **Block**. Their open sessions are cut off **immediately** and their
+  tokens are revoked. There is no need to touch keys on any server.
+- **Remove a single access grant:** on the host's page → **Remove**.
+- **Sessions:** who is connected right now, from which IP and how much traffic they moved. From there
+  you can **terminate** a session.
+- **Recordings:** the **View recording** button replays the terminal exactly as the user saw it, or
+  downloads it in `.cast` format.
+- **Audit log:** logins, failed attempts, denied access and every administrative change.
 
-| Sesiones | Grabación |
+| Sessions | Recording |
 |---|---|
-| ![Sesiones](docs/img/web-06-sesiones.png) | ![Grabación](docs/img/web-07-grabacion.png) |
+| ![Sessions](docs/img/web-06-sesiones.png) | ![Recording](docs/img/web-07-grabacion.png) |
 
-**Administración por consola** (por ejemplo, si un administrador perdió su teléfono):
+**Command-line administration** (for example, if an administrator lost their phone):
 
 ```bash
-docker compose exec nexo python -m nexo_server create-admin otro_admin
-docker compose exec nexo python -m nexo_server reset-2fa usuario
-docker compose exec nexo python -m nexo_server unblock usuario
+docker compose exec nexo python -m nexo_server create-admin second_admin
+docker compose exec nexo python -m nexo_server reset-2fa alice
+docker compose exec nexo python -m nexo_server unblock alice
 ```
+
+(`second_admin` is the name of the new administrator and `alice` is the user to act on.)
 
 ---
 
-## 7. Respaldos y actualizaciones
+## 7. Backups and upgrades
 
-Todo el estado vive en el volumen `nexo-data` (`/data` dentro del contenedor):
+All state lives in the `nexo-data` volume (`/data` inside the container):
 
-| Archivo | Contenido |
+| File | Contents |
 |---|---|
-| `nexo.db` | Usuarios, equipos, hosts, permisos, sesiones y auditoría |
-| `master.key` | Solo si no definiste `NEXO_MASTER_KEY`: la llave que cifra las credenciales. **Sin ella no se pueden recuperar.** |
-| `ssh_host_ed25519_key` | Identidad de la puerta SSH. Si cambia, los clientes ven una alerta. |
-| `recordings/` | Grabaciones `.cast` |
+| `nexo.db` | Users, teams, hosts, permissions, sessions and audit log |
+| `master.key` | Only if you did not set `NEXO_MASTER_KEY`: the key that encrypts the credentials. **Without it they cannot be recovered.** |
+| `ssh_host_ed25519_key` | The SSH gateway's identity. If it changes, clients see a warning. |
+| `recordings/` | `.cast` recordings |
 
-**Respaldo:**
-
-```bash
-docker run --rm -v nexo-data:/data -v "$PWD":/respaldo alpine \
-  tar czf /respaldo/nexo-$(date +%F).tar.gz -C /data .
-```
-
-La llave maestra **no** debe ir en ese mismo respaldo. Si tu instalación es anterior a la 1.1.0 y la
-llave está en `/data/master.key`, pásala a la variable (es la misma llave, nada se vuelve a cifrar):
+**Backup:**
 
 ```bash
-docker compose exec nexo base64 -w0 /data/master.key     # copia el resultado a NEXO_MASTER_KEY
-docker compose up -d                                     # ya arranca con la variable
-docker compose exec nexo rm /data/master.key             # y quítala del volumen
+docker run --rm -v nexo-data:/data -v "$PWD":/backup alpine \
+  tar czf /backup/nexo-$(date +%F).tar.gz -C /data .
 ```
 
-Si arrancas con una llave distinta de la que cifró los hosts, Nexo Server se detiene con un aviso en
-vez de arrancar sin poder usar las credenciales.
+The master key must **not** go into that same backup. If your installation predates 1.1.0 and the
+key is in `/data/master.key`, move it to the environment variable (it is the same key, nothing is re-encrypted):
 
-**Actualizar a una versión nueva:** cambia la etiqueta de la imagen en el `docker-compose.yml`
-(por ejemplo `:1.1.0` → `:1.2.0`) y:
+```bash
+docker compose exec nexo base64 -w0 /data/master.key     # copy the output into NEXO_MASTER_KEY
+docker compose up -d                                     # now it starts with the variable
+docker compose exec nexo rm /data/master.key             # and remove it from the volume
+```
+
+If you start it with a different key from the one that encrypted the hosts, Nexo Server stops with a
+warning instead of starting up unable to use the credentials.
+
+**Upgrading to a new version:** change the image tag in `docker-compose.yml`
+(for example `:1.1.0` → `:1.2.0`) and run:
 
 ```bash
 docker compose pull && docker compose up -d
@@ -524,71 +542,72 @@ docker compose pull && docker compose up -d
 
 ---
 
-## 8. Referencia: variables y puertos
+## 8. Reference: environment variables and ports
 
-| Variable | Predeterminado | Descripción |
+| Variable | Default | Description |
 |---|---|---|
-| `NEXO_ORG_NAME` | `Mi organización` | Nombre visible para los usuarios |
-| `NEXO_PUBLIC_HOST` | nombre del equipo | Host que la app usará para la puerta SSH |
-| `NEXO_PUBLIC_URL` | `http://<host>:8080` | URL pública del panel |
-| `NEXO_PUBLIC_SSH_PORT` | `NEXO_SSH_PORT` | Puerto SSH anunciado, si lo publicas en otro puerto |
-| `NEXO_SSH_PORT` / `NEXO_HTTP_PORT` | `2222` / `8080` | Puertos internos |
-| `NEXO_TRUST_PROXY` | `0` | `1` si está detrás de un proxy (usa `X-Forwarded-*`) |
-| `NEXO_TOKEN_HOURS` | `12` | Duración de la sesión en la app |
-| `NEXO_WEB_HOURS` | `8` | Duración de la sesión en el panel |
-| `NEXO_RECORD` | `1` | Grabar sesiones de terminal (también se elige por host) |
-| `NEXO_ADMIN_USER` | `admin` | Nombre del primer administrador |
-| `NEXO_MASTER_KEY` | archivo | Llave maestra en base64 (32 bytes; `python -m nexo_server gen-key`). Si no se define, se genera en `/data/master.key` |
-| `NEXO_MASTER_KEY_FILE` | — | Lo mismo, leída de un archivo (secreto de Docker) |
-| `NEXO_RECORD_DAYS` | `0` | Borra las grabaciones con más de N días (`0` = nunca) |
+| `NEXO_ORG_NAME` | `My organization` | Name shown to users |
+| `NEXO_PUBLIC_HOST` | machine hostname | Host the app will use for the SSH gateway |
+| `NEXO_PUBLIC_URL` | `http://<host>:8080` | Public URL of the panel |
+| `NEXO_PUBLIC_SSH_PORT` | `NEXO_SSH_PORT` | Advertised SSH port, if you publish it on a different port |
+| `NEXO_SSH_PORT` / `NEXO_HTTP_PORT` | `2222` / `8080` | Internal ports |
+| `NEXO_TRUST_PROXY` | `0` | `1` if running behind a reverse proxy (uses `X-Forwarded-*`) |
+| `NEXO_TOKEN_HOURS` | `12` | Session lifetime in the app |
+| `NEXO_WEB_HOURS` | `8` | Session lifetime in the panel |
+| `NEXO_RECORD` | `1` | Record terminal sessions (can also be set per host) |
+| `NEXO_ADMIN_USER` | `admin` | Username of the first administrator |
+| `NEXO_ADMIN_PASSWORD` | random | Initial password of the first administrator (it must be changed on first login). If unset, a random one is printed in the log |
+| `NEXO_MASTER_KEY` | file | Base64 master key (32 bytes; `python -m nexo_server gen-key`). If unset, one is generated at `/data/master.key` |
+| `NEXO_MASTER_KEY_FILE` | — | Same, read from a file (Docker secret) |
+| `NEXO_RECORD_DAYS` | `0` | Delete recordings older than N days (`0` = never) |
 
-| Puerto | Uso | Exponer |
+| Port | Purpose | Expose to |
 |---|---|---|
-| `2222/tcp` | Puerta SSH (app y clientes ssh) | Solo a quienes deban conectarse (VPN o IPs permitidas) |
-| `8080/tcp` | Panel web y API | Solo detrás del proxy HTTPS |
+| `2222/tcp` | SSH gateway (app and ssh clients) | Only those who need to connect (VPN or allowed IPs) |
+| `8080/tcp` | Web panel and API | Only behind the HTTPS proxy |
 
 ---
 
-## 9. Modelo de seguridad
+## 9. Security model
 
-- **Credenciales de los hosts:** cifradas con AES-256-GCM; de solo escritura en el panel; nunca salen
-  por la API ni llegan al usuario.
-- **Contraseñas de usuario:** con scrypt. El **2FA TOTP es obligatorio** y un mismo código no se acepta
-  dos veces.
-- **Fuerza bruta:** se limitan los intentos por IP en el panel y en la puerta SSH.
-- **Tokens de la app:** temporales, guardados como hash y anulados al bloquear.
-- **Huella de cada host destino:** se fija en la primera conexión; si cambia, se rechaza.
-- **Panel:** cookies `HttpOnly` y `SameSite=Strict`, CSRF, CSP y protección contra iframes.
-- **Contenedor:** usuario sin privilegios (uid `10001`, o el que asigne la plataforma, como el `568`
-  de TrueNAS); los archivos de `/data` tienen permiso `600`.
-- **Detrás de un proxy:** se toma la última dirección de `X-Forwarded-For`, la que agrega el proxy, así
-  que falsificar las anteriores no sirve para esquivar el límite de intentos.
-- **Permisos en vivo:** quitar un acceso, eliminar un host o un equipo corta las conexiones abiertas
-  afectadas, y cada canal nuevo vuelve a comprobar el permiso.
-- **App:** bóveda AES-256-GCM + scrypt; las llaves privadas solo viven en un agente SSH propio; las
-  contraseñas se pasan por variables de entorno, nunca en la línea de comandos.
-
----
-
-## 10. Limitaciones conocidas
-
-- RDP todavía no pasa por Nexo Server; las conexiones RDP de la app son directas.
-- No se permiten reenvíos remotos (`-R`) a través de la puerta.
-- Las grabaciones guardan lo que se vio en pantalla, no lo que se tecleó. Así no quedan, por ejemplo,
-  las contraseñas que se escriben en `sudo`.
-- La llave privada de cada host debe cargarse sin frase de paso; queda cifrada en el servidor.
-- Las bases de datos se conectan desde la app (directo o por túnel SSH); Nexo Server todavía no las
-  administra ni las graba.
+- **Host credentials:** encrypted with AES-256-GCM; write-only in the panel; never exposed through the
+  API and never sent to the user.
+- **User passwords:** hashed with scrypt. **TOTP 2FA is mandatory**, and the same code is never accepted
+  twice.
+- **Brute force:** attempts are rate-limited per IP on both the panel and the SSH gateway.
+- **App tokens:** short-lived, stored as hashes and revoked when a user is blocked.
+- **Fingerprint of each target host:** pinned on first connection; if it changes, the connection is refused.
+- **Panel:** `HttpOnly` and `SameSite=Strict` cookies, CSRF protection, CSP and anti-framing protection.
+- **Container:** runs as an unprivileged user (uid `10001`, or whichever the platform assigns, such as
+  TrueNAS's `568`); files in `/data` have `600` permissions.
+- **Behind a proxy:** the last address in `X-Forwarded-For` (the one the proxy adds) is used, so
+  spoofing earlier entries does not help bypass the rate limit.
+- **Live permissions:** removing an access grant, deleting a host or deleting a team cuts off the affected
+  open connections, and every new channel re-checks the permission.
+- **App:** AES-256-GCM + scrypt vault; private keys only live in Nexo's own SSH agent; passwords are
+  passed through environment variables, never on the command line.
 
 ---
 
-## 11. Licencia
+## 10. Known limitations
 
-Nexo se distribuye bajo la licencia **MIT** (ver [`LICENSE`](LICENSE)).
+- RDP does not go through Nexo Server yet; RDP connections from the app are direct.
+- Remote forwarding (`-R`) is not allowed through the gateway.
+- Recordings capture what was shown on screen, not what was typed. That way, for example, passwords
+  typed at a `sudo` prompt are not stored.
+- Each host's private key must be loaded without a passphrase; it is stored encrypted on the server.
+- Databases are connected from the app (directly or through an SSH tunnel); Nexo Server does not manage
+  or record them yet.
 
-Incluye componentes de terceros con sus propias licencias:
+---
 
-| Componente | Licencia | Ubicación |
+## 11. License
+
+Nexo is distributed under the **MIT** license (see [`LICENSE`](LICENSE)).
+
+It includes third-party components under their own licenses:
+
+| Component | License | Location |
 |---|---|---|
 | [Bootstrap Icons](https://icons.getbootstrap.com) | MIT | `nexo/bi/LICENSE-bootstrap-icons.txt` |
 | [asciinema-player](https://github.com/asciinema/asciinema-player) | Apache-2.0 | `server/nexo_server/static/LICENSE-asciinema-player.txt` |

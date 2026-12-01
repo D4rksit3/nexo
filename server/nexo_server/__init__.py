@@ -1,5 +1,5 @@
-__version__ = "1.1.1"
+__version__ = "1.1.2"
 
-# Versión mínima de la app Nexo que entiende esta API (organizaciones desde la 2.1.0).
+# Oldest Nexo app version that understands this API (organizations since 2.1.0).
 MIN_CLIENT = "2.1.0"
 API_VERSION = 1

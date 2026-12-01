@@ -1,4 +1,4 @@
-"""Health check de Docker/TrueNAS: solo un socket, sin cargar asyncssh ni aiohttp (arranca en milisegundos).
+"""Docker/TrueNAS health check: a bare socket, without loading asyncssh or aiohttp (starts in milliseconds).
 
   python -m nexo_server.health
 """

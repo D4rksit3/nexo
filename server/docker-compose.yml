@@ -1,31 +1,33 @@
-# Nexo Server: puerta SSH + panel de administración.
-# 1) Genera una llave maestra:  docker run --rm ghcr.io/d4rksit3/nexo-server:1.1.1 python -m nexo_server gen-key
-#    y guárdala FUERA de este servidor (sin ella no se pueden descifrar las credenciales de los hosts).
-# 2) Cambia los valores de "environment".  3) docker compose up -d
-# 4) docker compose logs nexo   -> ahí aparece la contraseña temporal del primer administrador.
+# Nexo Server: SSH gateway + admin panel.
+# 1) Generate a master key:  docker run --rm ghcr.io/d4rksit3/nexo-server:1.1.2 python -m nexo_server gen-key
+#    and keep it OUTSIDE this server (without it the host credentials cannot be decrypted).
+# 2) Change the "environment" values.  3) docker compose up -d
+# 4) docker compose logs nexo   -> the first administrator's temporary password is printed there.
 services:
   nexo:
-    image: ghcr.io/d4rksit3/nexo-server:1.1.1
-    # para compilarla desde el código (raíz del repo):
+    image: ghcr.io/d4rksit3/nexo-server:1.1.2
+    # to build it from source (repo root):
     # build: { context: .., dockerfile: server/Dockerfile }
     container_name: nexo-server
     restart: unless-stopped
     ports:
-      - "2222:2222"   # puerta SSH (usuarios y app Nexo)
-      - "8080:8080"   # panel web y API (publícalo detrás de HTTPS)
+      - "2222:2222"   # SSH gateway (users and the Nexo app)
+      - "8080:8080"   # web panel and API (publish it behind HTTPS)
     environment:
-      NEXO_ORG_NAME: "Mi organización"
-      NEXO_PUBLIC_HOST: "nexo.midominio.com"        # nombre/IP que usarán los clientes para la puerta SSH
-      NEXO_PUBLIC_URL: "https://nexo.midominio.com" # dirección pública del panel (detrás de tu proxy HTTPS)
-      NEXO_TRUST_PROXY: "1"                         # 1 si está detrás de un proxy (Nginx, NPM, Traefik, Caddy)
-      NEXO_MASTER_KEY: "pega-aqui-la-llave-de-gen-key"
-      # NEXO_PUBLIC_SSH_PORT: "2222"                # si publicas la puerta en otro puerto (NAT)
-      # NEXO_ADMIN_USER: "admin"
-      # NEXO_TOKEN_HOURS: "12"                      # duración de la sesión en la app
-      # NEXO_RECORD: "1"                            # grabar sesiones de terminal
-      # NEXO_RECORD_DAYS: "90"                      # borrar grabaciones más antiguas (0 = nunca)
+      NEXO_ORG_NAME: "My organization"
+      NEXO_PUBLIC_HOST: "nexo.example.com"          # name/IP clients use to reach the SSH gateway
+      NEXO_PUBLIC_URL: "https://nexo.example.com"   # public address of the panel (behind your HTTPS proxy)
+      NEXO_TRUST_PROXY: "1"                         # 1 when behind a proxy (Nginx, NPM, Traefik, Caddy)
+      NEXO_MASTER_KEY: "paste-the-gen-key-output-here"
+      # NEXO_PUBLIC_SSH_PORT: "2222"                # if the gateway is published on another port (NAT)
+      # NEXO_ADMIN_USER: "admin"                    # first administrator's username
+      # NEXO_ADMIN_PASSWORD: ""                     # its initial password (random and printed if empty)
+      # NEXO_TOKEN_HOURS: "12"                      # app session length
+      # NEXO_RECORD: "1"                            # record terminal sessions
+      # NEXO_RECORD_DAYS: "90"                      # delete older recordings (0 = never)
     volumes:
-      - nexo-data:/data   # base de datos, llave de la puerta y grabaciones: RESPÁLDALO
+      - nexo-data:/data   # database, gateway key and recordings: BACK IT UP
 
 volumes:
   nexo-data:
+    name: nexo-data   # fixed name, so "docker run -v nexo-data:/data ..." backups find it

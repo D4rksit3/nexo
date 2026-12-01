@@ -1,12 +1,12 @@
-"""Importar conexiones de otras apps y exportar/importar el formato propio de Nexo (.nexo).
+"""Import connections from other apps and export/import Nexo's own format (.nexo).
 
-Sin GTK ni webview: lo usan la versión Linux (app.py) y la de Windows (win/nexo_win/api.py).
+No GTK or webview: used by both the Linux build (app.py) and the Windows build (win/nexo_win/api.py).
 
-Cada lector devuelve una lista de entradas normalizadas:
-    {"name", "path": [carpetas], "protocol": "ssh"|"rdp", "host", "port", "user",
+Each reader returns a list of normalized entries:
+    {"name", "path": [folders], "protocol": "ssh"|"rdp", "host", "port", "user",
      "password", "domain", "key_path", "notes"}
-y una lista de avisos (conexiones de tipos que Nexo no maneja, etc.). `merge()` las mete en
-la bóveda bajo una carpeta con el nombre de la app de origen, respetando su árbol.
+and a list of warnings (connections of types Nexo doesn't handle, etc.). `merge()` adds them to
+the vault under a folder named after the source app, preserving its tree.
 """
 
 import base64
@@ -30,11 +30,11 @@ from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 
 class ImportError_(Exception):
-    """Archivo ilegible o de otro formato; el texto se muestra tal cual al usuario."""
+    """Unreadable file or wrong format; the message is shown to the user as is."""
 
 
 class NeedsPassword(Exception):
-    """El archivo está protegido: hay que volver a llamar con la contraseña."""
+    """The file is protected: call again with the password."""
 
     def __init__(self, msg, wrong=False):
         super().__init__(msg)
@@ -71,7 +71,7 @@ def _port(v, protocol):
 
 
 def _split_domain(user, domain=""):
-    """'EMPRESA\\juan' → ('juan', 'EMPRESA') para RDP; 'juan@empresa.local' se deja tal cual."""
+    """'EMPRESA\\juan' → ('juan', 'EMPRESA') for RDP; 'juan@empresa.local' is left as is."""
     if "\\" in (user or "") and not domain:
         d, u = user.split("\\", 1)
         return u, d
@@ -85,12 +85,12 @@ def _read_text(path):
         return raw.decode("utf-16")
     if raw.startswith(b"\xef\xbb\xbf"):
         return raw[3:].decode("utf-8", "replace")
-    if len(raw) > 1 and raw[1:2] == b"\x00":           # UTF-16LE sin BOM (algunos .rdp)
+    if len(raw) > 1 and raw[1:2] == b"\x00":           # UTF-16LE without BOM (some .rdp files)
         return raw.decode("utf-16-le", "replace")
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
-        return raw.decode("cp1252", "replace")         # MobaXterm.ini de Windows
+        return raw.decode("cp1252", "replace")         # Windows MobaXterm.ini
 
 
 def _unsupported(warn, proto, name):
@@ -103,8 +103,8 @@ def _warnings(warn):
 
 
 # --- MobaXterm ---------------------------------------------------------------------------
-# Secciones [Bookmarks], [Bookmarks_1]… con SubRep=Carpeta\Sub y una línea por sesión:
-#   Nombre=#icono#tipo%host%puerto%usuario%…#MobaFont%…#0# nota#-1
+# Sections [Bookmarks], [Bookmarks_1]… with SubRep=Folder\Sub and one line per session:
+#   Name=#icon#type%host%port%user%…#MobaFont%…#0# note#-1
 _MOBA_TYPES = {0: "ssh", 1: "Telnet", 2: "Rsh", 3: "XDMCP", 4: "rdp", 5: "VNC", 6: "FTP", 7: "ssh",
                8: "Serie", 9: "Archivo", 10: "Shell", 11: "Navegador", 12: "ssh", 13: "S3", 14: "WSL"}
 _MOBA_ESC = {"__DIEZE__": "#", "__PTVIRG__": ";", "__PIPE__": "|", "__PERCENT__": "%", "__EGAL__": "=", "__DBLQUO__": '"'}
@@ -139,7 +139,7 @@ def read_mobaxterm(path):
             folder = [p for p in val.replace("/", "\\").split("\\") if p]
             continue
         if not val.lstrip().startswith("#"):
-            continue                                  # ImgNum y demás («Nombre= #109#0%…»: el espacio es otra opción)
+            continue                                  # ImgNum etc. ("Name= #109#0%…": the space is a different option)
         parts = val.split("#")
         if len(parts) < 3:
             continue
@@ -158,19 +158,19 @@ def read_mobaxterm(path):
             continue
         user = _moba_unesc(f[3]) if len(f) > 3 else ""
         if user in ("<default>", "<none>"):
-            user = ""                                 # «usuario por defecto» de MobaXterm
+            user = ""                                 # MobaXterm's "default user"
         domain = ""
         if proto == "rdp":
             user, domain = _split_domain(user)
         key_path = ""
         if proto == "ssh":
-            for x in ([f[14]] if len(f) > 14 else []) + f[4:]:      # el 14 es la llave privada
+            for x in ([f[14]] if len(f) > 14 else []) + f[4:]:      # index 14 is the private key
                 x = _moba_unesc(x)
                 if re.search(r"(\.ppk|\.pem|\.key|id_rsa|id_ed25519|id_ecdsa)$", x, re.I) or (
                         ("/" in x or "\\" in x) and os.path.isfile(_moba_path(x))):
                     key_path = _moba_path(x)
                     break
-        note = _moba_unesc(parts[5].strip()) if len(parts) > 5 else ""     # …#MobaFont%…#0# nota#-1
+        note = _moba_unesc(parts[5].strip()) if len(parts) > 5 else ""     # …#MobaFont%…#0# note#-1
         out.append(_entry(name, host, proto, f[2] if len(f) > 2 else None, user, folder,
                           domain=domain, key_path=key_path, notes=note))
     if not out and not warn:
@@ -185,8 +185,8 @@ _MR_PROTO = {"SSH1": "ssh", "SSH2": "ssh", "RDP": "rdp"}
 
 
 def _mr_decrypt(b64, password, iterations, engine_gcm):
-    """Descifra un campo de mRemoteNG. GCM (1.76+): sal 16 + nonce 16 + cifrado + tag, la sal va
-    como dato autenticado y la clave sale de PBKDF2-SHA1. CBC (antiguo): clave = MD5(contraseña)."""
+    """Decrypt an mRemoteNG field. GCM (1.76+): salt 16 + nonce 16 + ciphertext + tag, the salt is
+    the associated data and the key comes from PBKDF2-SHA1. CBC (legacy): key = MD5(password)."""
     data = base64.b64decode(b64)
     if engine_gcm:
         salt, nonce, ct = data[:16], data[16:32], data[32:]
@@ -206,7 +206,7 @@ def read_mremoteng(path, password=None):
         raise ImportError_("Ese archivo no es un confCons.xml de mRemoteNG")
     if not root.tag.endswith("Connections"):
         raise ImportError_("Ese archivo no es un confCons.xml de mRemoteNG")
-    gcm = (root.get("BlockCipherMode") or "").upper() == "GCM"     # sin el atributo: CBC (≤ 1.74)
+    gcm = (root.get("BlockCipherMode") or "").upper() == "GCM"     # attribute missing: CBC (≤ 1.74)
     iters = int(root.get("KdfIterations") or 1000)
     pw = password or _MR_DEFAULT_PW
 
@@ -217,7 +217,7 @@ def read_mremoteng(path, password=None):
     if prot:
         try:
             dec(prot)
-        except Exception:  # noqa: BLE001 — InvalidTag / relleno inválido = otra contraseña
+        except Exception:  # noqa: BLE001 — InvalidTag / bad padding = different password
             raise NeedsPassword("El archivo de mRemoteNG está protegido con una contraseña",
                                 wrong=bool(password))
     if (root.get("FullFileEncryption") or "").lower() == "true":
@@ -285,7 +285,7 @@ def _putty_session(name, v, warn):
 
 
 def read_putty_reg(path):
-    """Archivo .reg exportado de HKCU\\Software\\SimonTatham\\PuTTY\\Sessions (o KiTTY)."""
+    """A .reg file exported from HKCU\\Software\\SimonTatham\\PuTTY\\Sessions (or KiTTY)."""
     text = _read_text(path)
     out, warn, cur, name = [], {}, None, None
 
@@ -319,7 +319,7 @@ def read_putty_reg(path):
 
 
 def read_putty_registry(which="putty"):
-    """Solo Windows: lee las sesiones directo del registro."""
+    """Windows only: read the sessions straight from the registry."""
     import winreg  # noqa: PLC0415
 
     out, warn = [], {}
@@ -354,7 +354,7 @@ def read_putty_registry(which="putty"):
 # --- Remmina -----------------------------------------------------------------------------
 def _host_port(server):
     server = (server or "").strip()
-    m = re.match(r"^\[([^\]]+)\](?::(\d+))?$", server)          # [IPv6]:puerto
+    m = re.match(r"^\[([^\]]+)\](?::(\d+))?$", server)          # [IPv6]:port
     if m:
         return m.group(1), m.group(2)
     if server.count(":") == 1:
@@ -394,7 +394,7 @@ def read_remmina(paths):
 
 
 def remmina_files():
-    home = os.environ.get("SNAP_REAL_HOME") or os.path.expanduser("~")     # en el snap HOME es otro
+    home = os.environ.get("SNAP_REAL_HOME") or os.path.expanduser("~")     # inside the snap, HOME is different
     data = (None if os.environ.get("SNAP") else os.environ.get("XDG_DATA_HOME")) or os.path.join(home, ".local", "share")
     dirs = [os.path.join(data, "remmina"), os.path.join(home, ".remmina"), os.path.join(home, ".config", "remmina")]
     files = []
@@ -403,7 +403,7 @@ def remmina_files():
     return files
 
 
-# --- .rdp (Conexión a Escritorio remoto de Windows) ----------------------------------------
+# --- .rdp (Windows Remote Desktop Connection) ----------------------------------------------
 def read_rdp_files(paths):
     out = []
     for path in paths:
@@ -423,9 +423,9 @@ def read_rdp_files(paths):
     return out, []
 
 
-# --- detección de orígenes en este equipo ---------------------------------------------------
+# --- detect sources on this machine ---------------------------------------------------------
 def detect():
-    """{origen: ruta | True (registro)} de lo que se encuentra sin preguntar."""
+    """{source: path | True (registry)} for whatever is found without asking."""
     found = {}
     home = os.path.expanduser("~")
     appdata = os.environ.get("APPDATA") or ""
@@ -449,7 +449,7 @@ def detect():
 
 
 def read_source(source, paths=None, password=None):
-    """Lee un origen. `paths` son los archivos elegidos (o None para usar lo detectado)."""
+    """Read a source. `paths` are the chosen files (or None to use what was detected)."""
     paths = [p for p in (paths or []) if p]
     if source == "mobaxterm":
         return read_mobaxterm(paths[0] if paths else detect()["mobaxterm"])
@@ -465,7 +465,7 @@ def read_source(source, paths=None, password=None):
 
 
 def guess_source(path):
-    """Por la extensión/contenido del archivo elegido."""
+    """Guess from the chosen file's extension/content."""
     low = path.lower()
     if low.endswith(".nexo"):
         return "nexo"
@@ -489,10 +489,10 @@ def guess_source(path):
     return None
 
 
-# --- meter en la bóveda --------------------------------------------------------------------
+# --- add to the vault ----------------------------------------------------------------------
 def _ensure_folder(vault, path, cache, fold=False):
-    """Crea (o reutiliza) la ruta de carpetas y devuelve el nombre de la última. Los nombres de
-    grupo son únicos en Nexo: si «Web» ya existe en otra rama se usa «Web (2)»."""
+    """Create (or reuse) the folder path and return the name of the last one. Group names are
+    unique in Nexo: if "Web" already exists in another branch, "Web (2)" is used."""
     parent = ""
     for depth in range(len(path)):
         key = tuple(path[: depth + 1])
@@ -515,15 +515,15 @@ def _ensure_folder(vault, path, cache, fold=False):
 
 
 def merge(vault, entries, root, key_loader=None):
-    """Agrega las entradas a la bóveda dentro de la carpeta `root` (p. ej. «MobaXterm»).
-    `key_loader(path)` → registro de llave o None (lo da la interfaz, que pide la frase).
-    Devuelve (agregados, omitidos_por_duplicado)."""
+    """Add the entries to the vault inside the `root` folder (e.g. "MobaXterm").
+    `key_loader(path)` → key record or None (provided by the UI, which asks for the passphrase).
+    Returns (added, skipped_as_duplicates)."""
     from .vault import blank_host  # noqa: PLC0415
 
     existing = {(h.get("protocol", "ssh"), h["host"].lower(), int(h.get("port") or 0), h.get("user") or "")
                 for h in vault.hosts}
     cache, added, skipped, keys_by_path = {}, 0, 0, {}
-    fold = len(entries) > 30          # importación grande: subcarpetas plegadas para no abrumar
+    fold = len(entries) > 30          # large import: collapse subfolders to avoid clutter
     for e in entries:
         sig = (e["protocol"], e["host"].lower(), e["port"], e["user"])
         if sig in existing:
@@ -556,7 +556,7 @@ def _new_id():
     return new_id()
 
 
-# --- formato propio: .nexo ------------------------------------------------------------------
+# --- native format: .nexo -------------------------------------------------------------------
 EXPORT_FORMAT = "nexo-export"
 EXPORT_AAD = b"nexo-export-v1"
 _N, _R, _P = 2 ** 15, 8, 1
@@ -564,7 +564,7 @@ _HOST_SKIP = ("org", "org_name", "perms", "last_used")
 
 
 def export_data(vault, group=None, include_secrets=True):
-    """Arma el contenido a exportar: todo, o una carpeta con sus subcarpetas."""
+    """Build the export content: everything, or one folder with its subfolders."""
     if group:
         names = {group, *vault.descendants(group)}
         hosts = [h for h in vault.hosts if (h.get("group") or "") in names]
@@ -598,8 +598,8 @@ def export_data(vault, group=None, include_secrets=True):
 
 
 def write_export(path, data, password=None):
-    """Con contraseña: scrypt + AES-256-GCM (igual que la bóveda). Sin contraseña: JSON legible
-    (solo se permite si no lleva contraseñas ni llaves)."""
+    """With a password: scrypt + AES-256-GCM (same as the vault). Without one: readable JSON
+    (only allowed if it contains no passwords or keys)."""
     blob = {"format": EXPORT_FORMAT, "version": 1}
     if password:
         salt, nonce = secrets.token_bytes(16), secrets.token_bytes(12)
@@ -654,8 +654,8 @@ def read_export(path, password=None):
 
 
 def merge_export(vault, data):
-    """Importa un .nexo respetando sus carpetas, llaves y saltos. Los hosts que ya están
-    (mismo protocolo, servidor, puerto y usuario) no se duplican. Devuelve (agregados, omitidos)."""
+    """Import a .nexo file preserving its folders, keys and jump hosts. Hosts already present
+    (same protocol, server, port and user) are not duplicated. Returns (added, skipped)."""
     key_map = {}
     for k in data.get("keys") or []:
         same = next((x for x in vault.keys if x.get("fingerprint") == k.get("fingerprint")), None)
@@ -667,7 +667,7 @@ def merge_export(vault, data):
     gmap = {}
     for g in data.get("groups") or []:
         gmap[g["name"]] = g["name"]
-    # crear las carpetas en orden (madre antes que hija); un nombre ya existente se reutiliza
+    # create folders in order (parent before child); an existing name is reused
     pending = list(data.get("groups") or [])
     for _ in range(len(pending) + 1):
         rest = []

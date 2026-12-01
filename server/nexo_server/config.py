@@ -1,4 +1,4 @@
-"""Configuración por variables de entorno (ver README)."""
+"""Configuration from environment variables (see the README)."""
 import os
 import socket
 from dataclasses import dataclass, field
@@ -6,13 +6,13 @@ from dataclasses import dataclass, field
 
 def _bool(name, default):
     v = os.environ.get(name)
-    return default if v is None else v.strip().lower() in ("1", "true", "yes", "si", "sí", "on")
+    return default if v is None else v.strip().lower() in ("1", "true", "yes", "on", "si", "sí")
 
 
 @dataclass
 class Config:
     data_dir: str = field(default_factory=lambda: os.environ.get("NEXO_DATA", "/data"))
-    org_name: str = field(default_factory=lambda: os.environ.get("NEXO_ORG_NAME", "Mi organización"))
+    org_name: str = field(default_factory=lambda: os.environ.get("NEXO_ORG_NAME", "My organization"))
     public_host: str = field(default_factory=lambda: os.environ.get("NEXO_PUBLIC_HOST", socket.gethostname()))
     public_url: str = field(default_factory=lambda: os.environ.get("NEXO_PUBLIC_URL", ""))
     ssh_bind: str = field(default_factory=lambda: os.environ.get("NEXO_SSH_BIND", "0.0.0.0"))
@@ -25,7 +25,7 @@ class Config:
     record: bool = field(default_factory=lambda: _bool("NEXO_RECORD", True))
     trust_proxy: bool = field(default_factory=lambda: _bool("NEXO_TRUST_PROXY", False))
     secure_cookie: str = field(default_factory=lambda: os.environ.get("NEXO_SECURE_COOKIE", "auto"))
-    # días que se guardan las grabaciones de terminal (0 = para siempre)
+    # days terminal recordings are kept (0 = forever)
     record_days: int = field(default_factory=lambda: int(os.environ.get("NEXO_RECORD_DAYS", "0") or 0))
 
     def __post_init__(self):

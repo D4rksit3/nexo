@@ -1,4 +1,4 @@
-# Contexto mínimo: el repo tiene snaps y paquetes de varios GB
+# Minimal context: the repo holds snaps and packages of several GB
 *
 !server/requirements.txt
 !server/nexo_server/**

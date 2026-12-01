@@ -1,4 +1,4 @@
-"""Panel web de administración y API para la app Nexo."""
+"""Web admin panel and API for the Nexo app."""
 import html
 import os
 import re
@@ -20,7 +20,7 @@ ICONS = ["", "linux", "ubuntu", "windows", "server", "db", "web", "docker", "clo
          "vpn", "camera", "backup", "ai", "mail", "monitor", "prod", "test"]
 WEB_FAILS = {}
 
-# Dónde se descarga la app Nexo: sin ella los usuarios no pueden entrar con un clic.
+# Where to get the Nexo app: without it users cannot connect with one click.
 DOWNLOADS = {
     "linux_store": "https://snapcraft.io/nexo",
     "linux_cmd": "sudo snap install nexo",
@@ -41,7 +41,7 @@ def ver_tuple(v):
 
 
 def e(x):
-    """Escapa un dato y lo marca para que la traducción del panel no lo toque (i18n.render)."""
+    """Escape a value and mark it so the panel translation leaves it alone (i18n.render)."""
     return i18n.DATA_OPEN + html.escape("" if x is None else str(x), quote=True) + i18n.DATA_CLOSE
 
 
@@ -136,16 +136,16 @@ def layout(req, title, body, active=""):
     u = req.get("user")
     nav = ""
     if u is not None:
-        links = [("/", "Resumen", "home"), ("/me", "Mi acceso", "me")]
+        links = [("/", "Overview", "home"), ("/me", "My access", "me")]
         if u["role"] == "admin":
-            links = [("/", "Resumen", "home"), ("/sessions", "Sesiones", "sessions"), ("/users", "Usuarios", "users"),
-                     ("/teams", "Equipos", "teams"), ("/hosts", "Hosts", "hosts"), ("/audit", "Auditoría", "audit"),
-                     ("/me", "Mi cuenta", "me")]
+            links = [("/", "Overview", "home"), ("/sessions", "Sessions", "sessions"), ("/users", "Users", "users"),
+                     ("/teams", "Teams", "teams"), ("/hosts", "Hosts", "hosts"), ("/audit", "Audit", "audit"),
+                     ("/me", "My account", "me")]
         items = "".join(f'<a href="{h}" class="{"on" if k == active else ""}">{t}</a>' for h, t, k in links)
         nav = (f'<nav><div class="brand"><img src="/static/nexo.svg" alt="">{e(req.app["cfg"].org_name)}</div>{items}'
                f'<div class="who">{e(u["username"])} · {e(u["role"])}<form method="post" action="/logout">'
                f'<input type="hidden" name="csrf" value="{e(req.get("csrf"))}"><button class="small" style="margin-top:8px">'
-               f'Cerrar sesión</button></form>{lang_switch(req)}</div></nav>')
+               f'Log out</button></form>{lang_switch(req)}</div></nav>')
     flash = ""
     msg, kind = req.query.get("ok"), "ok"
     if not msg:
@@ -166,7 +166,7 @@ def layout(req, title, body, active=""):
 
 
 def lang_switch(req):
-    """ES · EN: el idioma elegido queda en una cookie."""
+    """EN · ES switch: the chosen language is kept in a cookie."""
     cur = i18n.get_lang()
     return '<div class="lang">' + " · ".join(
         f'<b>{code.upper()}</b>' if code == cur else f'<a href="{req.path}?lang={code}">{code.upper()}</a>'
@@ -175,8 +175,10 @@ def lang_switch(req):
 
 @web.middleware
 async def lang_mw(req, handler):
-    i18n.set_lang(i18n.pick_lang(req.query.get("lang"), req.cookies.get("nexo_lang"),
-                                 req.headers.get("Accept-Language")))
+    # the panel follows the browser; the app API answers in Spanish unless asked otherwise (the app is in Spanish)
+    api = req.path.startswith("/api/")
+    i18n.set_lang(i18n.pick_lang(None if api else req.query.get("lang"), None if api else req.cookies.get("nexo_lang"),
+                                 req.headers.get("Accept-Language"), "es" if api else "en"))
     return await handler(req)
 
 
@@ -194,8 +196,8 @@ def redirect(path, ok=None, err=None):
 
 
 def client_ip(req):
-    """Con NEXO_TRUST_PROXY se toma la ÚLTIMA dirección de X-Forwarded-For: la agrega el proxy y el
-    cliente no la puede falsificar (las primeras sí, y servirían para esquivar el límite de intentos)."""
+    """With NEXO_TRUST_PROXY the LAST X-Forwarded-For address is used: the proxy adds it and the client
+    cannot forge it (it can forge the earlier ones, which would dodge the attempt limit)."""
     if req.app["cfg"].trust_proxy:
         xf = req.headers.get("X-Forwarded-For", "")
         if xf:
@@ -205,7 +207,7 @@ def client_ip(req):
 
 def too_many_fails(ip):
     now = time.time()
-    if len(WEB_FAILS) > 10000:  # que un barrido de IPs no haga crecer la tabla sin límite
+    if len(WEB_FAILS) > 10000:  # keep an IP sweep from growing the table without limit
         for k in [k for k, v in WEB_FAILS.items() if not v or now - v[-1] > 300]:
             WEB_FAILS.pop(k, None)
     lst = [t for t in WEB_FAILS.get(ip, []) if now - t < 300]
@@ -213,12 +215,12 @@ def too_many_fails(ip):
     return len(lst) >= 8
 
 
-# --- middleware: sesión, CSRF, permisos ---------------------------------------
+# --- middleware: session, CSRF, permissions----------------------------------
 @web.middleware
 async def auth_mw(req, handler):
     store = req.app["store"]
     path = req.path
-    if path.startswith(("/static/", "/api/", "/healthz", "/descargar")):
+    if path.startswith(("/static/", "/api/", "/healthz", "/download", "/descargar")):
         return await handler(req)
     raw = req.cookies.get(COOKIE)
     u, row = store.token_user(raw, "web")
@@ -232,12 +234,12 @@ async def auth_mw(req, handler):
         data = await req.post()
         req["form"] = data
         if not secrets.compare_digest(data.get("csrf", ""), row["csrf"] or ""):
-            raise web.HTTPForbidden(text="CSRF inválido")
+            raise web.HTTPForbidden(text=exact("Invalid CSRF token"))
     if u["must_change_pw"] and path not in ("/password", "/logout"):
         raise web.HTTPSeeOther("/password")
     admin_only = path.startswith(("/users", "/teams", "/hosts", "/sessions", "/audit"))
     if admin_only and u["role"] != "admin":
-        raise web.HTTPForbidden(text=exact("Solo administradores"))
+        raise web.HTTPForbidden(text=exact("Administrators only"))
     return await handler(req)
 
 
@@ -250,35 +252,35 @@ def set_cookie(req, resp, token, hours):
 async def login_get(req):
     body = ('<div class="center"><form class="login" method="post" action="/login" autocomplete="off">'
             '<img src="/static/nexo.svg" alt=""><h1>Nexo</h1>'
-            f'<p class="sub">{e(req.app["cfg"].org_name)} · acceso administrado</p>'
-            '<label>Usuario</label><input name="username" autofocus required>'
-            '<label>Contraseña</label><input name="password" type="password" required>'
-            '<label>Código 2FA <span class="muted">(si ya lo configuraste)</span></label>'
+            f'<p class="sub">{e(req.app["cfg"].org_name)} · managed access</p>'
+            '<label>Username</label><input name="username" autofocus required>'
+            '<label>Password</label><input name="password" type="password" required>'
+            '<label>2FA code <span class="muted">(if you already set it up)</span></label>'
             '<input name="totp" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" placeholder="123 456">'
-            '<button class="primary">Entrar</button>'
-            '<p class="muted" style="text-align:center;font-size:12.5px;margin:16px 0 0">¿Aún no tienes la app? '
-            '<a href="/descargar">Descarga Nexo</a></p></form></div>')
-    return layout(req, "Ingresar", body)
+            '<button class="primary">Log in</button>'
+            '<p class="muted" style="text-align:center;font-size:12.5px;margin:16px 0 0">Don\'t have the app yet? '
+            '<a href="/download">Download Nexo</a></p></form></div>')
+    return layout(req, "Sign in", body)
 
 
 async def login_post(req):
     store, cfg = req.app["store"], req.app["cfg"]
     ip = client_ip(req)
     if too_many_fails(ip):
-        redirect("/login", err="Demasiados intentos. Espera unos minutos.")
+        redirect("/login", err="Too many attempts. Wait a few minutes.")
     data = await req.post()
     u, err = store.check_login(data.get("username", ""), data.get("password", ""), data.get("totp", ""))
     if u is None:
         WEB_FAILS.setdefault(ip, []).append(time.time())
-        store.audit(data.get("username", "")[:60], "web.login_fallido", err, ip)
+        store.audit(data.get("username", "")[:60], "web.login_failed", err, ip)
         redirect("/login", err=err)
     if not u["totp_enabled"]:
-        tok, _ = store.issue_token(u["id"], "setup", 0.25, "web")
+        tok, _x = store.issue_token(u["id"], "setup", 0.25, "web")
         resp = web.HTTPSeeOther("/setup-2fa")
         resp.set_cookie("nexo_setup", tok, max_age=900, httponly=True, samesite="Strict",
                         secure=cfg.cookie_secure(req), path="/")
         raise resp
-    tok, _ = store.issue_token(u["id"], "web", cfg.web_hours, "web")
+    tok, _x = store.issue_token(u["id"], "web", cfg.web_hours, "web")
     store.run("UPDATE users SET last_login = ? WHERE id = ?", time.time(), u["id"])
     store.audit(u["username"], "web.login", "", ip)
     resp = web.HTTPSeeOther("/")
@@ -291,16 +293,16 @@ async def setup_2fa(req):
     raw = req.cookies.get("nexo_setup")
     u, _row = store.token_user(raw, "setup")
     if u is None:
-        redirect("/login", err="La configuración de 2FA expiró; vuelve a ingresar")
+        redirect("/login", err="The 2FA setup expired; log in again")
     if req.method == "POST":
         data = await req.post()
         step = totp_match(u["totp_secret"], data.get("code", ""), u["totp_last_step"])
         if step is None:
-            redirect("/setup-2fa", err="El código no coincide. Revisa la hora del teléfono e inténtalo otra vez.")
+            redirect("/setup-2fa", err="The code does not match. Check your phone's clock and try again.")
         store.run("UPDATE users SET totp_enabled = 1, totp_last_step = ? WHERE id = ?", step, u["id"])
         store.revoke_token(raw)
-        store.audit(u["username"], "2fa.activado", "", client_ip(req))
-        tok, _ = store.issue_token(u["id"], "web", cfg.web_hours, "web")
+        store.audit(u["username"], "2fa.enabled", "", client_ip(req))
+        tok, _x = store.issue_token(u["id"], "web", cfg.web_hours, "web")
         resp = web.HTTPSeeOther("/")
         set_cookie(req, resp, tok, cfg.web_hours)
         resp.del_cookie("nexo_setup", path="/")
@@ -312,12 +314,12 @@ async def setup_2fa(req):
     qr = segno.make(uri, error="m").svg_inline(scale=5, dark="#0b0c0f", light="#ffffff")
     secret = " ".join(u["totp_secret"][i:i + 4] for i in range(0, len(u["totp_secret"]), 4))
     body = ('<div class="center"><form class="login" method="post" style="width:420px">'
-            '<h1>Activa tu 2FA</h1><p class="sub">Es obligatorio. Escanea el código con Google Authenticator, '
-            'Microsoft Authenticator o similar.</p>'
+            '<h1>Enable 2FA</h1><p class="sub">It is mandatory. Scan the code with Google Authenticator, '
+            'Microsoft Authenticator or similar.</p>'
             f'<div style="text-align:center"><div class="qr">{qr}</div></div>'
-            f'<p class="muted" style="text-align:center;font-size:12px">o escribe la clave: <span class="mono">{e(secret)}</span></p>'
-            '<label>Código de 6 dígitos</label><input name="code" inputmode="numeric" autofocus required maxlength="7">'
-            '<button class="primary">Activar y entrar</button></form></div>')
+            f'<p class="muted" style="text-align:center;font-size:12px">or type the key: <span class="mono">{e(secret)}</span></p>'
+            '<label>6-digit code</label><input name="code" inputmode="numeric" autofocus required maxlength="7">'
+            '<button class="primary">Enable and log in</button></form></div>')
     return layout(req, "2FA", body)
 
 
@@ -335,23 +337,23 @@ async def password_page(req):
         f = req["form"]
         from .store import verify_password
         if not verify_password(f.get("current", ""), u["pw_hash"]):
-            redirect("/password", err="La contraseña actual no es correcta")
+            redirect("/password", err="The current password is not correct")
         if f.get("new") != f.get("new2"):
-            redirect("/password", err="Las contraseñas nuevas no coinciden")
+            redirect("/password", err="The new passwords do not match")
         err = password_policy(f.get("new", ""))
         if err:
             redirect("/password", err=err)
         store.run("UPDATE users SET pw_hash = ?, must_change_pw = 0 WHERE id = ?", hash_password(f["new"]), u["id"])
-        store.audit(u["username"], "password.cambiada", "", client_ip(req))
-        redirect("/", ok="Contraseña actualizada")
-    forced = '<p class="flash">Debes cambiar la contraseña temporal antes de continuar.</p>' if u["must_change_pw"] else ""
-    body = (f'<h1>Cambiar contraseña</h1><p class="sub">Mínimo 10 caracteres, con mayúsculas, minúsculas y números.</p>{forced}'
+        store.audit(u["username"], "password.changed", "", client_ip(req))
+        redirect("/", ok="Password updated")
+    forced = '<p class="flash">You must change the temporary password before continuing.</p>' if u["must_change_pw"] else ""
+    body = (f'<h1>Change password</h1><p class="sub">At least 10 characters, with upper case, lower case and numbers.</p>{forced}'
             f'<form class="box" method="post">{csrf_input(req)}'
-            '<label>Contraseña actual</label><input type="password" name="current" required>'
-            '<label>Nueva contraseña</label><input type="password" name="new" required>'
-            '<label>Repetir nueva contraseña</label><input type="password" name="new2" required>'
-            '<p><button class="primary">Guardar</button></p></form>')
-    return layout(req, "Contraseña", body, "me")
+            '<label>Current password</label><input type="password" name="current" required>'
+            '<label>New password</label><input type="password" name="new" required>'
+            '<label>Repeat new password</label><input type="password" name="new2" required>'
+            '<p><button class="primary">Save</button></p></form>')
+    return layout(req, "Password", body, "me")
 
 
 # --- resumen y "mi acceso" ---------------------------------------------------------
@@ -365,24 +367,24 @@ async def home(req):
     n_blocked = store.one("SELECT COUNT(*) c FROM users WHERE disabled = 1")["c"]
     n_hosts = store.one("SELECT COUNT(*) c FROM hosts")["c"]
     day = store.one("SELECT COUNT(*) c FROM sessions WHERE started > ?", time.time() - 86400)["c"]
-    cards = (f'<div class="cards"><div class="card"><b>{len(live)}</b><span>sesiones en vivo</span></div>'
-             f'<div class="card"><b>{day}</b><span>sesiones en 24 h</span></div>'
-             f'<div class="card"><b>{n_users}</b><span>usuarios ({n_blocked} bloqueados)</span></div>'
-             f'<div class="card"><b>{n_hosts}</b><span>hosts administrados</span></div></div>')
-    body = (f'<h1>Resumen</h1><p class="sub">Puerta SSH en <span class="mono">{e(req.app["cfg"].public_host)}:'
-            f'{req.app["cfg"].public_ssh_port}</span> · huella <span class="mono">{e(req.app["fingerprint"])}</span></p>'
-            + cards + "<h2>En vivo</h2>" + sessions_table(req, live_only=True) + "<h2>Actividad reciente</h2>"
+    cards = (f'<div class="cards"><div class="card"><b>{len(live)}</b><span>live sessions</span></div>'
+             f'<div class="card"><b>{day}</b><span>sessions in 24 h</span></div>'
+             f'<div class="card"><b>{n_users}</b><span>{_("users ({n} blocked)", n=n_blocked)}</span></div>'
+             f'<div class="card"><b>{n_hosts}</b><span>managed hosts</span></div></div>')
+    body = (f'<h1>Overview</h1><p class="sub">SSH gateway at <span class="mono">{e(req.app["cfg"].public_host)}:'
+            f'{req.app["cfg"].public_ssh_port}</span> · fingerprint <span class="mono">{e(req.app["fingerprint"])}</span></p>'
+            + cards + "<h2>Live</h2>" + sessions_table(req, live_only=True) + "<h2>Recent activity</h2>"
             + audit_table(store.q("SELECT * FROM audit ORDER BY ts DESC LIMIT 12")))
-    return layout(req, "Resumen", body, "home")
+    return layout(req, "Overview", body, "home")
 
 
-def app_steps(cfg, where="abajo"):
-    """Cómo conectar la app a esta organización (igual en Ubuntu y Windows)."""
-    return (f'<ol class="steps"><li><b>Instala Nexo</b> en tu equipo (enlaces {where}).</li>'
-            '<li>Abre Nexo y, en la barra de la izquierda, entra a <b>Organizaciones</b> (el ícono del edificio).</li>'
-            '<li>Pulsa <b>+</b> (<i>Conectar a una organización</i>) y escribe la dirección '
-            f'<span class="mono">{e(cfg.public_url)}</span>, tu usuario, tu contraseña y el código 2FA.</li>'
-            '<li>Tus hosts aparecen en la lista: doble clic y entras. Nexo nunca recibe las credenciales de los servidores.</li></ol>')
+def app_steps(cfg, where="below"):
+    """How to connect the app to this organization (same on Ubuntu and Windows)."""
+    return (f'<ol class="steps"><li><b>Install Nexo</b> on your computer (links {where}).</li>'
+            '<li>Open Nexo and, in the left bar, go to <b>Organizations</b> (the building icon).</li>'
+            '<li>Press <b>+</b> (<i>Connect to an organization</i>) and enter the address '
+            f'<span class="mono">{e(cfg.public_url)}</span>, your username, your password and the 2FA code.</li>'
+            '<li>Your hosts show up in the list: double-click to connect. Nexo never receives the server credentials.</li></ol>')
 
 
 def download_cards():
@@ -390,61 +392,49 @@ def download_cards():
     return ('<div class="cards dl">'
             '<div class="card" id="dl-linux"><b>Ubuntu / Linux</b>'
             f'<p><a class="btn primary-link" href="{d["linux_store"]}" target="_blank" rel="noopener">Snap Store</a></p>'
-            f'<span>o en una terminal:</span><div class="mono cmd">{e(d["linux_cmd"])}</div>'
-            f'<span>También hay paquete <a href="{d["releases"]}" target="_blank" rel="noopener">.deb</a>.</span></div>'
+            f'<span>or in a terminal:</span><div class="mono cmd">{e(d["linux_cmd"])}</div>'
+            f'<span>There is also a <a href="{d["releases"]}" target="_blank" rel="noopener">.deb</a>.</span></div>'
             '<div class="card" id="dl-windows"><b>Windows 10 / 11</b>'
             f'<p><a class="btn primary-link" href="{d["windows_store"]}" target="_blank" rel="noopener">Microsoft Store</a></p>'
-            f'<span>o el <a href="{d["releases"]}" target="_blank" rel="noopener">instalador .exe</a> '
-            '(Nexo-nativo-Setup) si tu equipo no tiene la Store.</span></div></div>')
+            f'<span>or the <a href="{d["releases"]}" target="_blank" rel="noopener">.exe installer</a> '
+            '(Nexo-nativo-Setup) if your computer has no Store.</span></div></div>')
 
 
 async def download_page(req):
     cfg = req.app["cfg"]
     body = ('<div class="center"><div class="login" style="width:640px">'
-            '<img src="/static/nexo.svg" alt=""><h1>Descarga Nexo</h1>'
-            f'<p class="sub">Para entrar a los servidores de <b>{e(cfg.org_name)}</b> necesitas la app Nexo, '
-            'gratuita y de código abierto.</p>' + download_cards()
-            + '<h2>Después de instalarla</h2>' + app_steps(cfg, "arriba")
-            + '<p class="muted" style="font-size:12.5px">¿Aún no activaste tu cuenta? Entra primero al '
-            '<a href="/login">panel</a> con la contraseña temporal: te pedirá cambiarla y activar el 2FA.</p>'
+            '<img src="/static/nexo.svg" alt=""><h1>Download Nexo</h1>'
+            f'<p class="sub">To access the servers of <b>{e(cfg.org_name)}</b> you need the Nexo app, '
+            'free and open source.</p>' + download_cards()
+            + '<h2>After installing it</h2>' + app_steps(cfg, "above")
+            + '<p class="muted" style="font-size:12.5px">Haven\'t activated your account yet? First log in to the '
+            '<a href="/login">panel</a> with your temporary password: you will be asked to change it and enable 2FA.</p>'
             '<script>(function(){var w=/Windows/i.test(navigator.userAgent),c=document.querySelector(w?"#dl-windows":"#dl-linux");'
             'if(c){c.classList.add("mine");c.parentNode.prepend(c);}})();</script>'
             '</div></div>')
-    return layout(req, "Descargar Nexo", body)
+    return layout(req, "Download Nexo", body)
 
 
-INVITATION = ("Hola {name}:\n\n"
-              "Ya tienes acceso a los servidores de {org} a través de Nexo.\n\n"
-              "1. Instala la app Nexo:\n"
-              "   - Ubuntu: {linux_cmd}  (o {linux_store})\n"
-              "   - Windows: {windows_store}\n"
-              "   - Otras descargas: {releases}\n\n"
-              "2. Activa tu cuenta en {url}\n"
-              "   Usuario: {username}\n"
-              "   Contraseña temporal: {password}\n"
-              "   Te pedirá cambiarla y activar el 2FA con Google Authenticator, Microsoft Authenticator o similar.\n\n"
-              "3. En Nexo: barra izquierda → Organizaciones (ícono del edificio) → + →\n"
-              "   {url}, tu usuario, tu contraseña nueva y el código 2FA.\n\n"
-              "Guía completa: {guide}\n")
+INVITATION = i18n.INVITATION
 
 
 def invitation(cfg, username, password, full_name=""):
-    """Texto listo para enviarle a la persona por correo o chat (en el idioma del panel)."""
+    """Text ready to send to the person by email or chat (in the panel language)."""
     return _(INVITATION, name=full_name or username, org=cfg.org_name, url=cfg.public_url, username=username,
-             password=password, guide=cfg.public_url.rstrip("/") + "/descargar", **DOWNLOADS)
+             password=password, guide=cfg.public_url.rstrip("/") + "/download", **DOWNLOADS)
 
 
 def invitation_page(req, u, password, title, note):
     cfg = req.app["cfg"]
     text = invitation(cfg, u["username"], password, u["full_name"])
-    body = (f'<h1>{e(title)}</h1><p class="sub">{e(note)} La contraseña temporal se muestra <b>solo esta vez</b>: '
-            'no queda guardada en ningún lado.</p>'
-            '<div class="box" style="max-width:820px"><label>Invitación para enviarle</label>'
+    body = (f'<h1>{e(title)}</h1><p class="sub">{e(note)} The temporary password is shown <b>only this once</b>: '
+            'it is not stored anywhere.</p>'
+            '<div class="box" style="max-width:820px"><label>Invitation to send</label>'
             f'<textarea id="inv" readonly style="min-height:400px">{e(text)}</textarea>'
-            '<div class="actions" style="margin-top:10px"><button class="primary" type="button" id="copy">Copiar</button>'
-            f'<a class="btn" href="/users/{u["id"]}">Ir al usuario</a><a class="btn" href="/users">Volver a usuarios</a></div></div>'
+            '<div class="actions" style="margin-top:10px"><button class="primary" type="button" id="copy">Copy</button>'
+            f'<a class="btn" href="/users/{u["id"]}">Go to user</a><a class="btn" href="/users">Back to users</a></div></div>'
             '<script>document.getElementById("copy").onclick=function(){var t=document.getElementById("inv");t.select();'
-            'navigator.clipboard.writeText(t.value).then(()=>{this.textContent="Copiado";});};</script>')
+            'navigator.clipboard.writeText(t.value).then(()=>{this.textContent="Copied";});};</script>')
     resp = layout(req, title, body, "users")
     resp.headers["Cache-Control"] = "no-store"
     return resp
@@ -458,15 +448,15 @@ async def me(req):
         f'<tr><td>{e(h["name"])}</td><td>{e(h["group"])}</td><td>'
         + " ".join(f'<span class="pill ok">{k}</span>' for k, v in (("terminal", h["perms"]["shell"]),
                                                                   ("sftp", h["perms"]["sftp"]),
-                                                                  ("túneles", h["perms"]["tunnel"])) if v)
+                                                                  ("tunnels", h["perms"]["tunnel"])) if v)
         + f'</td><td class="mono">ssh -p {cfg.public_ssh_port} {e(u["username"])}:{e(h["name"])}@{e(cfg.public_host)}</td></tr>'
-        for h in hosts) or '<tr><td colspan="4" class="muted">Aún no tienes hosts asignados.</td></tr>'
-    body = (f'<h1>Mi acceso</h1><p class="sub">Hola {e(u["full_name"] or u["username"])}. Estos son los hosts a los que '
-            'puedes entrar. Las credenciales las guarda el servidor: nunca se te entregan.</p>'
-            '<table><tr><th>Host</th><th>Grupo</th><th>Permisos</th><th>Desde una terminal</th></tr>' + rows + '</table>'
-            '<h2>Con la app Nexo (recomendado)</h2>' + app_steps(cfg) + download_cards()
-            + '<h2>Seguridad</h2><p><a class="btn" href="/password">Cambiar contraseña</a></p>')
-    return layout(req, "Mi acceso", body, "me")
+        for h in hosts) or '<tr><td colspan="4" class="muted">You have no hosts assigned yet.</td></tr>'
+    body = (f'<h1>My access</h1><p class="sub">Hi {e(u["full_name"] or u["username"])}. These are the hosts you '
+            'can access. The server keeps the credentials: they are never handed to you.</p>'
+            '<table><tr><th>Host</th><th>Group</th><th>Permissions</th><th>From a terminal</th></tr>' + rows + '</table>'
+            '<h2>With the Nexo app (recommended)</h2>' + app_steps(cfg) + download_cards()
+            + '<h2>Security</h2><p><a class="btn" href="/password">Change password</a></p>')
+    return layout(req, "My access", body, "me")
 
 
 # --- sesiones -------------------------------------------------------------------
@@ -478,18 +468,18 @@ def sessions_table(req, live_only=False, limit=200):
     else:
         rows = store.q("SELECT * FROM sessions ORDER BY started DESC LIMIT ?", limit)
     if not rows:
-        return '<p class="muted">Sin sesiones.</p>'
-    out = ['<table><tr><th>Inicio</th><th>Usuario</th><th>Host</th><th>Tipo</th><th>Duración</th>'
-           '<th>Tráfico</th><th>Origen</th><th></th></tr>']
+        return '<p class="muted">No sessions.</p>'
+    out = ['<table><tr><th>Started</th><th>Username</th><th>Host</th><th>Type</th><th>Duration</th>'
+           '<th>Traffic</th><th>Source</th><th></th></tr>']
     for r in rows:
         is_live = r["id"] in live and not r["ended"]
-        state = '<span class="pill ok">en vivo</span>' if is_live else ""
+        state = '<span class="pill ok">live</span>' if is_live else ""
         acts = ""
         if r["recording"]:
-            acts += f'<a class="btn small" href="/sessions/{e(r["id"])}/play">Ver grabación</a> '
+            acts += f'<a class="btn small" href="/sessions/{e(r["id"])}/play">View recording</a> '
         if is_live:
             acts += (f'<form class="inline" method="post" action="/sessions/{e(r["id"])}/kill">{csrf_input(req)}'
-                     '<button class="small danger">Cortar</button></form>')
+                     '<button class="small danger">Cut</button></form>')
         out.append(f'<tr><td>{fmt_ts(r["started"])} {state}</td><td>{e(r["username"])}</td><td>{e(r["host_name"])}</td>'
                    f'<td>{e(r["kind"])} <span class="muted mono">{e(r["detail"])[:40]}</span></td>'
                    f'<td>{fmt_dur(r["started"], r["ended"])}</td><td class="muted">↑{human(r["bytes_in"])} ↓{human(r["bytes_out"])}</td>'
@@ -499,16 +489,16 @@ def sessions_table(req, live_only=False, limit=200):
 
 
 async def sessions(req):
-    body = ('<h1>Sesiones</h1><p class="sub">Terminal, comandos, SFTP y túneles que pasaron por Nexo. '
-            'Las sesiones de terminal quedan grabadas.</p>' + sessions_table(req))
-    return layout(req, "Sesiones", body, "sessions")
+    body = ('<h1>Sessions</h1><p class="sub">Terminal, commands, SFTP and tunnels that went through Nexo. '
+            'Terminal sessions are recorded.</p>' + sessions_table(req))
+    return layout(req, "Sessions", body, "sessions")
 
 
 async def session_kill(req):
     sid = req.match_info["sid"]
     ok = gateway.kill_session(sid)
-    req.app["store"].audit(req["user"]["username"], "admin.cortar_sesion", sid, client_ip(req))
-    redirect("/sessions", ok="Sesión cortada" if ok else None, err=None if ok else "La sesión ya no estaba activa")
+    req.app["store"].audit(req["user"]["username"], "admin.kill_session", sid, client_ip(req))
+    redirect("/sessions", ok="Session cut" if ok else None, err=None if ok else "The session was no longer active")
 
 
 async def session_play(req):
@@ -516,14 +506,14 @@ async def session_play(req):
     r = store.one("SELECT * FROM sessions WHERE id = ?", req.match_info["sid"])
     if r is None or not r["recording"]:
         raise web.HTTPNotFound()
-    store.audit(req["user"]["username"], "admin.ver_grabacion", r["id"], client_ip(req))
-    body = (f'<h1>Grabación</h1><p class="sub">{e(r["username"])} → {e(r["host_name"])} · {fmt_ts(r["started"])} · '
+    store.audit(req["user"]["username"], "admin.view_recording", r["id"], client_ip(req))
+    body = (f'<h1>Recording</h1><p class="sub">{e(r["username"])} → {e(r["host_name"])} · {fmt_ts(r["started"])} · '
             f'{fmt_dur(r["started"], r["ended"])}</p><link rel="stylesheet" href="/static/asciinema-player.css">'
             '<div id="p"></div><script src="/static/asciinema-player.min.js"></script>'
             f'<script>AsciinemaPlayer.create("/sessions/{e(r["id"])}/cast",document.getElementById("p"),'
             '{fit:"width",theme:"monokai",idleTimeLimit:2,poster:"npt:0:3",terminalFontFamily:"JetBrains Mono,monospace"});</script>'
-            f'<p><a class="btn" href="/sessions/{e(r["id"])}/cast" download>Descargar .cast</a></p>')
-    return layout(req, "Grabación", body, "sessions")
+            f'<p><a class="btn" href="/sessions/{e(r["id"])}/cast" download>Download .cast</a></p>')
+    return layout(req, "Recording", body, "sessions")
 
 
 async def session_cast(req):
@@ -545,45 +535,45 @@ async def users(req):
     for u in store.q("SELECT * FROM users ORDER BY username"):
         teams = ", ".join(t["name"] for t in store.q(
             "SELECT t.name FROM teams t JOIN team_members m ON m.team_id = t.id WHERE m.user_id = ?", u["id"]))
-        st = '<span class="pill bad">bloqueado</span>' if u["disabled"] else '<span class="pill ok">activo</span>'
+        st = '<span class="pill bad">blocked</span>' if u["disabled"] else '<span class="pill ok">active</span>'
         if not u["totp_enabled"]:
-            st += ' <span class="pill warn">sin 2FA</span>'
+            st += ' <span class="pill warn">no 2FA</span>'
         if u["id"] in live_users:
-            st += ' <span class="pill ok">conectado</span>'
-        toggle = "Desbloquear" if u["disabled"] else "Bloquear"
+            st += ' <span class="pill ok">connected</span>'
+        toggle = "Unblock" if u["disabled"] else "Block"
         rows.append(
             f'<tr><td><b>{e(u["username"])}</b><br><span class="muted">{e(u["full_name"])}</span></td><td>{e(u["role"])}</td>'
             f'<td>{e(teams)}</td><td>{st}</td><td class="muted">{fmt_ts(u["last_login"])}</td><td class="actions">'
             f'<form class="inline" method="post" action="/users/{u["id"]}/toggle">{csrf_input(req)}'
             f'<button class="small {"danger" if not u["disabled"] else ""}">{toggle}</button></form>'
-            f'<a class="btn small" href="/users/{u["id"]}">Editar</a></td></tr>')
-    body = ('<h1>Usuarios</h1><p class="sub">Bloquear corta al instante sus sesiones y anula sus tokens. '
-            'No hace falta cambiar ninguna llave en los servidores.</p>'
-            '<table><tr><th>Usuario</th><th>Rol</th><th>Equipos</th><th>Estado</th><th>Último ingreso</th><th></th></tr>'
-            + "".join(rows) + '</table><h2>Nuevo usuario</h2>'
+            f'<a class="btn small" href="/users/{u["id"]}">Edit</a></td></tr>')
+    body = ('<h1>Users</h1><p class="sub">Blocking cuts their sessions at once and revokes their tokens. '
+            'No keys need to be changed on the servers.</p>'
+            '<table><tr><th>Username</th><th>Role</th><th>Teams</th><th>Status</th><th>Last login</th><th></th></tr>'
+            + "".join(rows) + '</table><h2>New user</h2>'
             f'<form class="box" method="post" action="/users/new">{csrf_input(req)}<div class="grid2">'
-            '<div><label>Usuario</label><input name="username" required pattern="[A-Za-z0-9._-]{2,40}"></div>'
-            '<div><label>Nombre completo</label><input name="full_name"></div>'
-            '<div><label>Rol</label><select name="role"><option value="user">Usuario normal</option>'
-            '<option value="admin">Administrador</option></select></div></div>'
-            '<p class="muted">Se genera una contraseña temporal; al primer ingreso tendrá que cambiarla y activar 2FA.</p>'
-            '<button class="primary">Crear usuario</button></form>')
-    return layout(req, "Usuarios", body, "users")
+            '<div><label>Username</label><input name="username" required pattern="[A-Za-z0-9._-]{2,40}"></div>'
+            '<div><label>Full name</label><input name="full_name"></div>'
+            '<div><label>Role</label><select name="role"><option value="user">Regular user</option>'
+            '<option value="admin">Administrator</option></select></div></div>'
+            '<p class="muted">A temporary password is generated; on first login they will have to change it and enable 2FA.</p>'
+            '<button class="primary">Create user</button></form>')
+    return layout(req, "Users", body, "users")
 
 
 async def user_new(req):
     store, f = req.app["store"], req["form"]
     name = f.get("username", "").strip()
     if not re.fullmatch(r"[A-Za-z0-9._-]{2,40}", name):
-        redirect("/users", err="Usuario inválido: de 2 a 40 letras, números, punto, guion o guion bajo")
+        redirect("/users", err="Invalid username: 2 to 40 letters, numbers, dot, hyphen or underscore")
     if store.user_by_name(name):
-        redirect("/users", err="Ese usuario ya existe")
+        redirect("/users", err="That user already exists")
     pw = temp_password()
     uid = store.create_user(name, pw, "admin" if f.get("role") == "admin" else "user", f.get("full_name", ""))
-    store.audit(req["user"]["username"], "admin.crear_usuario", name, client_ip(req))
-    # se muestra en la respuesta, nunca en la URL (quedaría en el historial y en los logs del proxy)
-    return invitation_page(req, store.user(uid), pw, _("Usuario {name} creado", name=name),
-                           _("Envíale esta invitación por un canal privado."))
+    store.audit(req["user"]["username"], "admin.create_user", name, client_ip(req))
+    # shown in the response, never in the URL (it would stay in the browser history and the proxy logs)
+    return invitation_page(req, store.user(uid), pw, _("User {name} created", name=name),
+                           _("Send them this invitation through a private channel."))
 
 
 async def user_toggle(req):
@@ -593,15 +583,15 @@ async def user_toggle(req):
     if u is None:
         raise web.HTTPNotFound()
     if uid == req["user"]["id"]:
-        redirect("/users", err="No puedes bloquearte a ti mismo")
+        redirect("/users", err="You cannot block yourself")
     new = 0 if u["disabled"] else 1
     store.run("UPDATE users SET disabled = ? WHERE id = ?", new, uid)
-    msg = _("{name} desbloqueado", name=u["username"])
+    msg = _("{name} unblocked", name=u["username"])
     if new:
         store.revoke_user_tokens(uid)
         n = gateway.kill_user(uid)
-        msg = _("{name} bloqueado. Sesiones cortadas: {n}", name=u["username"], n=n)
-    store.audit(req["user"]["username"], "admin.bloquear" if new else "admin.desbloquear", u["username"], client_ip(req))
+        msg = _("{name} blocked. Sessions cut: {n}", name=u["username"], n=n)
+    store.audit(req["user"]["username"], "admin.block" if new else "admin.unblock", u["username"], client_ip(req))
     redirect("/users", ok=msg)
 
 
@@ -618,55 +608,55 @@ async def user_edit(req):
         if action == "save":
             role = "admin" if f.get("role") == "admin" else "user"
             if uid == req["user"]["id"] and role != "admin":
-                redirect(f"/users/{uid}", err="No puedes quitarte el rol de administrador")
+                redirect(f"/users/{uid}", err="You cannot remove your own administrator role")
             store.run("UPDATE users SET full_name = ?, role = ? WHERE id = ?", f.get("full_name", ""), role, uid)
             store.run("DELETE FROM team_members WHERE user_id = ?", uid)
             valid = {t["id"] for t in store.q("SELECT id FROM teams")}
             for tid in {to_int(t) for t in f.getall("teams", [])} & valid:
                 store.run("INSERT OR IGNORE INTO team_members (team_id, user_id) VALUES (?,?)", tid, uid)
-            store.audit(actor, "admin.editar_usuario", u["username"], client_ip(req))
-            redirect(f"/users/{uid}", ok="Guardado")
+            store.audit(actor, "admin.edit_user", u["username"], client_ip(req))
+            redirect(f"/users/{uid}", ok="Saved")
         if action == "reset_pw":
             pw = temp_password()
             store.run("UPDATE users SET pw_hash = ?, must_change_pw = 1 WHERE id = ?", hash_password(pw), uid)
             store.revoke_user_tokens(uid)
-            gateway.kill_user(uid, "reiniciado")
+            gateway.kill_user(uid, "reset")
             store.audit(actor, "admin.reset_password", u["username"], client_ip(req))
-            return invitation_page(req, u, pw, _("Contraseña de {name} restablecida", name=u["username"]),
-                                   _("Sus sesiones se cerraron. Envíale estos datos por un canal privado."))
+            return invitation_page(req, u, pw, _("Password of {name} reset", name=u["username"]),
+                                   _("Their sessions were closed. Send them these details through a private channel."))
         if action == "reset_2fa":
             store.run("UPDATE users SET totp_enabled = 0, totp_secret = NULL, totp_last_step = 0 WHERE id = ?", uid)
             store.revoke_user_tokens(uid)
-            gateway.kill_user(uid, "reiniciado")
+            gateway.kill_user(uid, "reset")
             store.audit(actor, "admin.reset_2fa", u["username"], client_ip(req))
-            redirect(f"/users/{uid}", ok="2FA reiniciado: lo configurará otra vez en su próximo ingreso")
+            redirect(f"/users/{uid}", ok="2FA reset: they will set it up again on their next login")
         if action == "delete":
             if uid == req["user"]["id"]:
-                redirect(f"/users/{uid}", err="No puedes eliminarte a ti mismo")
-            gateway.kill_user(uid, "eliminado")
+                redirect(f"/users/{uid}", err="You cannot delete yourself")
+            gateway.kill_user(uid, "deleted")
             store.run("DELETE FROM grants WHERE subject = 'user' AND subject_id = ?", uid)
             store.run("DELETE FROM users WHERE id = ?", uid)
-            store.audit(actor, "admin.eliminar_usuario", u["username"], client_ip(req))
-            redirect("/users", ok=_("{name} eliminado", name=u["username"]))
+            store.audit(actor, "admin.delete_user", u["username"], client_ip(req))
+            redirect("/users", ok=_("{name} deleted", name=u["username"]))
     member = {r["team_id"] for r in store.q("SELECT team_id FROM team_members WHERE user_id = ?", uid)}
     teams = "".join(f'<label style="display:inline-flex;gap:6px;margin-right:14px"><input type="checkbox" name="teams" '
                     f'value="{t["id"]}" {"checked" if t["id"] in member else ""}> {e(t["name"])}</label>'
-                    for t in store.q("SELECT * FROM teams ORDER BY name")) or '<span class="muted">No hay equipos.</span>'
+                    for t in store.q("SELECT * FROM teams ORDER BY name")) or '<span class="muted">There are no teams.</span>'
     hosts = store.allowed_hosts(uid)
-    hl = ", ".join(e(h["name"]) for h in hosts) or '<span class="muted">ninguno</span>'
-    body = (f'<h1>{e(u["username"])}</h1><p class="sub">Puede entrar a: {hl}</p>'
+    hl = ", ".join(e(h["name"]) for h in hosts) or '<span class="muted">none</span>'
+    body = (f'<h1>{e(u["username"])}</h1><p class="sub">Can access: {hl}</p>'
             f'<form class="box" method="post">{csrf_input(req)}<input type="hidden" name="action" value="save">'
-            f'<label>Nombre completo</label><input name="full_name" value="{e(u["full_name"])}">'
-            '<label>Rol</label><select name="role">'
-            f'<option value="user" {"selected" if u["role"] == "user" else ""}>Usuario normal</option>'
-            f'<option value="admin" {"selected" if u["role"] == "admin" else ""}>Administrador</option></select>'
-            f'<label>Equipos</label><div>{teams}</div><p><button class="primary">Guardar</button></p></form>'
-            '<h2>Seguridad de la cuenta</h2><div class="actions">'
+            f'<label>Full name</label><input name="full_name" value="{e(u["full_name"])}">'
+            '<label>Role</label><select name="role">'
+            f'<option value="user" {"selected" if u["role"] == "user" else ""}>Regular user</option>'
+            f'<option value="admin" {"selected" if u["role"] == "admin" else ""}>Administrator</option></select>'
+            f'<label>Teams</label><div>{teams}</div><p><button class="primary">Save</button></p></form>'
+            '<h2>Account security</h2><div class="actions">'
             + "".join(f'<form class="inline" method="post">{csrf_input(req)}<input type="hidden" name="action" value="{a}">'
                       f'<button class="{c}" onclick="return confirm(\'{q}\')">{t}</button></form>'
-                      for a, t, c, q in (("reset_pw", "Restablecer contraseña", "", "¿Generar contraseña temporal?"),
-                                         ("reset_2fa", "Reiniciar 2FA", "", "¿Reiniciar el 2FA de este usuario?"),
-                                         ("delete", "Eliminar usuario", "danger", "¿Eliminar definitivamente?")))
+                      for a, t, c, q in (("reset_pw", "Reset password", "", "Generate a temporary password?"),
+                                         ("reset_2fa", "Reset 2FA", "", "Reset this user 2FA?"),
+                                         ("delete", "Delete user", "danger", "Delete permanently?")))
             + "</div>")
     return layout(req, u["username"], body, "users")
 
@@ -680,17 +670,17 @@ async def teams(req):
             try:
                 store.run("INSERT INTO teams (name) VALUES (?)", f["name"].strip())
             except Exception:  # noqa: BLE001
-                redirect("/teams", err="Ya existe un equipo con ese nombre")
-            store.audit(req["user"]["username"], "admin.crear_equipo", f["name"].strip(), client_ip(req))
+                redirect("/teams", err="A team with that name already exists")
+            store.audit(req["user"]["username"], "admin.create_team", f["name"].strip(), client_ip(req))
         elif f.get("action") == "delete":
             tid = to_int(f.get("id"))
             members = {r["user_id"] for r in store.q("SELECT user_id FROM team_members WHERE team_id = ?", tid)}
             for g in store.q("SELECT host_id FROM grants WHERE subject = 'team' AND subject_id = ?", tid):
-                gateway.kill_host(g["host_id"], members, "retirado (equipo eliminado)")
+                gateway.kill_host(g["host_id"], members, "team_deleted")
             store.run("DELETE FROM grants WHERE subject = 'team' AND subject_id = ?", tid)
             store.run("DELETE FROM teams WHERE id = ?", tid)
-            store.audit(req["user"]["username"], "admin.eliminar_equipo", str(tid), client_ip(req))
-        redirect("/teams", ok="Listo")
+            store.audit(req["user"]["username"], "admin.delete_team", str(tid), client_ip(req))
+        redirect("/teams", ok="Done")
     rows = []
     for t in store.q("SELECT * FROM teams ORDER BY name"):
         members = ", ".join(e(r["username"]) for r in store.q(
@@ -698,13 +688,13 @@ async def teams(req):
         rows.append(f'<tr><td><b>{e(t["name"])}</b></td><td>{members or "—"}</td><td>'
                     f'<form class="inline" method="post">{csrf_input(req)}<input type="hidden" name="action" value="delete">'
                     f'<input type="hidden" name="id" value="{t["id"]}"><button class="small danger" '
-                    'onclick="return confirm(\'¿Eliminar equipo?\')">Eliminar</button></form></td></tr>')
-    body = ('<h1>Equipos</h1><p class="sub">Agrupa personas (Soporte, Desarrollo, Proveedor X) y dale acceso a hosts '
-            'por equipo. Los miembros se asignan al editar cada usuario.</p>'
-            '<table><tr><th>Equipo</th><th>Miembros</th><th></th></tr>' + "".join(rows) + '</table>'
-            f'<h2>Nuevo equipo</h2><form class="box" method="post">{csrf_input(req)}<input type="hidden" name="action" value="new">'
-            '<label>Nombre</label><input name="name" required><p><button class="primary">Crear</button></p></form>')
-    return layout(req, "Equipos", body, "teams")
+                    'onclick="return confirm(\'Delete team?\')">Delete</button></form></td></tr>')
+    body = ('<h1>Teams</h1><p class="sub">Group people (Support, Development, Vendor X) and grant host access '
+            'per team. Members are assigned when editing each user.</p>'
+            '<table><tr><th>Team</th><th>Members</th><th></th></tr>' + "".join(rows) + '</table>'
+            f'<h2>New team</h2><form class="box" method="post">{csrf_input(req)}<input type="hidden" name="action" value="new">'
+            '<label>Name</label><input name="name" required><p><button class="primary">Create</button></p></form>')
+    return layout(req, "Teams", body, "teams")
 
 
 # --- hosts y permisos ---------------------------------------------------------------
@@ -715,15 +705,15 @@ async def hosts(req):
         n_grants = store.one("SELECT COUNT(*) c FROM grants WHERE host_id = ?", h["id"])["c"]
         rows.append(f'<tr><td><b>{e(h["name"])}</b><br><span class="muted">{e(h["grp"])}</span></td>'
                     f'<td class="mono">{e(h["username"])}@{e(h["address"])}:{h["port"]}</td>'
-                    + (f'<td>{"llave" if h["auth"] == "key" else "contraseña"}</td>' if h["secret"] and h["username"] else
-                       f'<td><span class="pill warn">{"sin credencial" if not h["secret"] else "falta el usuario"}</span></td>') +
-                    f'<td>{n_grants} regla(s)</td><td>{"sí" if h["record"] else "no"}</td>'
-                    f'<td class="actions"><a class="btn small" href="/hosts/{h["id"]}">Editar y permisos</a></td></tr>')
-    body = ('<h1>Hosts</h1><p class="sub">Servidores a los que Nexo da acceso. Las credenciales se guardan cifradas '
-            '(AES-256-GCM) y nunca se muestran ni se entregan a los usuarios.</p>'
-            '<p class="actions" style="display:flex;gap:8px"><a class="btn" href="/hosts/new">+ Nuevo host</a>'
-            '<a class="btn" href="/hosts/import">Importar de MobaXterm, mRemoteNG, PuTTY…</a></p>'
-            '<table><tr><th>Host</th><th>Destino</th><th>Credencial</th><th>Acceso</th><th>Graba</th><th></th></tr>'
+                    + (f'<td>{"key" if h["auth"] == "key" else "password"}</td>' if h["secret"] and h["username"] else
+                       f'<td><span class="pill warn">{"no credential" if not h["secret"] else "username missing"}</span></td>') +
+                    f'<td>{n_grants} rule(s)</td><td>{"yes" if h["record"] else "no"}</td>'
+                    f'<td class="actions"><a class="btn small" href="/hosts/{h["id"]}">Edit and permissions</a></td></tr>')
+    body = ('<h1>Hosts</h1><p class="sub">Servers Nexo gives access to. Credentials are stored encrypted '
+            '(AES-256-GCM) and are never shown or handed to users.</p>'
+            '<p class="actions" style="display:flex;gap:8px"><a class="btn" href="/hosts/new">+ New host</a>'
+            '<a class="btn" href="/hosts/import">Import from MobaXterm, mRemoteNG, PuTTY…</a></p>'
+            '<table><tr><th>Host</th><th>Target</th><th>Credential</th><th>Access</th><th>Records</th><th></th></tr>'
             + "".join(rows) + "</table>")
     return layout(req, "Hosts", body, "hosts")
 
@@ -734,38 +724,38 @@ def host_form(req, h=None):
     icons = "".join(f'<option value="{i}" {"selected" if h and h["icon"] == i else ""}>{i or "—"}</option>' for i in ICONS)
     has_secret = bool(h and h["secret"])
     return (f'<form class="box" method="post">{csrf_input(req)}<input type="hidden" name="action" value="save"><div class="grid2">'
-            f'<div><label>Nombre</label><input name="name" required value="{v("name")}"></div>'
-            f'<div><label>Grupo</label><input name="grp" value="{v("grp")}" placeholder="Producción, Linux…"></div>'
-            f'<div><label>Dirección (IP o DNS)</label><input name="address" required value="{v("address")}"></div>'
-            f'<div><label>Puerto</label><input name="port" type="number" value="{v("port", "22")}"></div>'
-            f'<div><label>Usuario en el servidor</label><input name="username" required value="{v("username")}"></div>'
-            '<div><label>Autenticación</label><select name="auth">'
-            f'<option value="key" {"selected" if not h or h["auth"] == "key" else ""}>Llave privada</option>'
-            f'<option value="password" {"selected" if h and h["auth"] == "password" else ""}>Contraseña</option></select></div>'
-            f'</div><label>Llave privada o contraseña {"(déjalo vacío para conservar la actual)" if has_secret else ""}</label>'
-            '<textarea name="secret" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----  …  o la contraseña"></textarea>'
-            f'<div class="grid2"><div><label>Icono</label><select name="icon">{icons}</select></div>'
-            f'<div><label>Grabar sesiones</label><select name="record"><option value="1">Sí</option>'
+            f'<div><label>Name</label><input name="name" required value="{v("name")}"></div>'
+            f'<div><label>Group</label><input name="grp" value="{v("grp")}" placeholder="Production, Linux…"></div>'
+            f'<div><label>Address (IP or DNS)</label><input name="address" required value="{v("address")}"></div>'
+            f'<div><label>Port</label><input name="port" type="number" value="{v("port", "22")}"></div>'
+            f'<div><label>Username on the server</label><input name="username" required value="{v("username")}"></div>'
+            '<div><label>Authentication</label><select name="auth">'
+            f'<option value="key" {"selected" if not h or h["auth"] == "key" else ""}>Private key</option>'
+            f'<option value="password" {"selected" if h and h["auth"] == "password" else ""}>Password</option></select></div>'
+            f'</div><label>Private key or password {"(leave empty to keep the current one)" if has_secret else ""}</label>'
+            '<textarea name="secret" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----  …  or the password"></textarea>'
+            f'<div class="grid2"><div><label>Icon</label><select name="icon">{icons}</select></div>'
+            f'<div><label>Record sessions</label><select name="record"><option value="1">Yes</option>'
             f'<option value="0" {"selected" if h and not h["record"] else ""}>No</option></select></div></div>'
-            f'<label>Notas</label><input name="notes" value="{v("notes")}">'
-            '<p><button class="primary">Guardar</button></p></form>')
+            f'<label>Notes</label><input name="notes" value="{v("notes")}">'
+            '<p><button class="primary">Save</button></p></form>')
 
 
 async def host_new(req):
     if req.method == "POST":
         return await _save_host(req, None)
-    return layout(req, "Nuevo host", '<h1>Nuevo host</h1><p class="sub">Después de guardarlo, asigna quién puede '
-                  'entrar.</p>' + host_form(req), "hosts")
+    return layout(req, "New host", '<h1>New host</h1><p class="sub">After saving it, choose who can '
+                  'access it.</p>' + host_form(req), "hosts")
 
 
 async def _save_host(req, hid):
     store, f = req.app["store"], req["form"]
     name, address, user = f.get("name", "").strip(), f.get("address", "").strip(), f.get("username", "").strip()
     if not (name and address and user):
-        redirect(req.path, err="Faltan datos obligatorios")
+        redirect(req.path, err="Required fields are missing")
     port = to_int(f.get("port"), 22)
     if not 0 < port < 65536:
-        redirect(req.path, err="Puerto inválido")
+        redirect(req.path, err="Invalid port")
     secret = f.get("secret", "")
     auth = "password" if f.get("auth") == "password" else "key"
     if auth == "key" and secret.strip():
@@ -773,14 +763,14 @@ async def _save_host(req, hid):
         try:
             asyncssh.import_private_key(secret.strip())
         except Exception:  # noqa: BLE001
-            redirect(req.path, err="La llave privada no es válida (¿tiene frase? quítasela antes de cargarla)")
+            redirect(req.path, err="The private key is not valid (does it have a passphrase? remove it before uploading)")
         secret = secret.strip() + "\n"
     try:
         if hid is None:
             hid = store.run("INSERT INTO hosts (name, grp, address, port, username, auth, icon, notes, record, created)"
                             " VALUES (?,?,?,?,?,?,?,?,?,?)", name, f.get("grp", "").strip(), address, port, user, auth,
                             f.get("icon", ""), f.get("notes", ""), 0 if f.get("record") == "0" else 1, time.time())
-            action = "admin.crear_host"
+            action = "admin.create_host"
         else:
             old = store.one("SELECT address, port FROM hosts WHERE id = ?", hid)
             store.run("UPDATE hosts SET name=?, grp=?, address=?, port=?, username=?, auth=?, icon=?, notes=?, record=? WHERE id=?",
@@ -788,13 +778,13 @@ async def _save_host(req, hid):
                       0 if f.get("record") == "0" else 1, hid)
             if old and (old["address"], old["port"]) != (address, port):
                 store.run("UPDATE hosts SET host_key = NULL WHERE id = ?", hid)
-            action = "admin.editar_host"
+            action = "admin.edit_host"
     except Exception:  # noqa: BLE001
-        redirect(req.path, err="Ya existe un host con ese nombre")
+        redirect(req.path, err="A host with that name already exists")
     if secret.strip():
         store.run("UPDATE hosts SET secret = ? WHERE id = ?", store.seal(hid, secret), hid)
     store.audit(req["user"]["username"], action, name, client_ip(req))
-    redirect(f"/hosts/{hid}", ok="Host guardado")
+    redirect(f"/hosts/{hid}", ok="Host saved")
 
 
 async def host_edit(req):
@@ -810,17 +800,17 @@ async def host_edit(req):
         if a == "save":
             return await _save_host(req, hid)
         if a == "grant":
-            subj, _, sid = f.get("subject", "").partition(":")
+            subj, _sep, sid = f.get("subject", "").partition(":")
             sid = to_int(sid)
             exists = (store.user(sid) if subj == "user" else
                       store.one("SELECT id FROM teams WHERE id = ?", sid) if subj == "team" else None)
             if exists is None:
-                redirect(f"/hosts/{hid}", err="Elige una persona o un equipo")
+                redirect(f"/hosts/{hid}", err="Choose a person or a team")
             store.run("INSERT INTO grants (subject, subject_id, host_id, shell, sftp, tunnel) VALUES (?,?,?,?,?,?) "
                       "ON CONFLICT(subject, subject_id, host_id) DO UPDATE SET shell=excluded.shell, sftp=excluded.sftp, "
                       "tunnel=excluded.tunnel", subj, int(sid), hid, int("shell" in f), int("sftp" in f), int("tunnel" in f))
-            store.audit(actor, "admin.dar_acceso", f"{subj}:{sid} -> {h['name']}", client_ip(req))
-            redirect(f"/hosts/{hid}", ok="Acceso actualizado")
+            store.audit(actor, "admin.grant_access", f"{subj}:{sid} -> {h['name']}", client_ip(req))
+            redirect(f"/hosts/{hid}", ok="Access updated")
         if a == "revoke":
             g = store.one("SELECT * FROM grants WHERE id = ? AND host_id = ?", to_int(f.get("gid")), hid)
             if g:
@@ -830,20 +820,20 @@ async def host_edit(req):
                 else:
                     who = {r["user_id"] for r in store.q("SELECT user_id FROM team_members WHERE team_id = ?",
                                                          g["subject_id"])}
-                # solo se corta a quien ya no tenga acceso por otra regla
+                # only cut those who have no access through another rule
                 who = {uid for uid in who if not any(store.perms(uid, hid).values())}
-                gateway.kill_host(hid, who, "retirado para este host")
-            store.audit(actor, "admin.quitar_acceso", f"{h['name']}", client_ip(req))
-            redirect(f"/hosts/{hid}", ok="Acceso retirado")
+                gateway.kill_host(hid, who, "revoked_host")
+            store.audit(actor, "admin.revoke_access", f"{h['name']}", client_ip(req))
+            redirect(f"/hosts/{hid}", ok="Access removed")
         if a == "forget_key":
             store.run("UPDATE hosts SET host_key = NULL WHERE id = ?", hid)
-            store.audit(actor, "admin.olvidar_huella", h["name"], client_ip(req))
-            redirect(f"/hosts/{hid}", ok="Huella olvidada: se aceptará la próxima")
+            store.audit(actor, "admin.forget_fingerprint", h["name"], client_ip(req))
+            redirect(f"/hosts/{hid}", ok="Fingerprint forgotten: the next one will be accepted")
         if a == "delete":
-            gateway.kill_host(hid, None, "retirado (host eliminado)")
+            gateway.kill_host(hid, None, "host_deleted")
             store.run("DELETE FROM hosts WHERE id = ?", hid)
-            store.audit(actor, "admin.eliminar_host", h["name"], client_ip(req))
-            redirect("/hosts", ok=_("{name} eliminado", name=h["name"]))
+            store.audit(actor, "admin.delete_host", h["name"], client_ip(req))
+            redirect("/hosts", ok=_("{name} deleted", name=h["name"]))
     grants = []
     for g in store.q("SELECT * FROM grants WHERE host_id = ?", hid):
         if g["subject"] == "user":
@@ -853,37 +843,37 @@ async def host_edit(req):
             t = store.one("SELECT name FROM teams WHERE id = ?", g["subject_id"])
             who = f'👥 {e(t["name"]) if t else "?"}'
         perms = " ".join(f'<span class="pill ok">{n}</span>' for n, k in (("terminal", "shell"), ("sftp", "sftp"),
-                                                                         ("túneles", "tunnel")) if g[k])
+                                                                         ("tunnels", "tunnel")) if g[k])
         grants.append(f'<tr><td>{who}</td><td>{perms}</td><td><form class="inline" method="post">{csrf_input(req)}'
                       f'<input type="hidden" name="action" value="revoke"><input type="hidden" name="gid" value="{g["id"]}">'
-                      '<button class="small danger">Quitar</button></form></td></tr>')
+                      '<button class="small danger">Remove</button></form></td></tr>')
     subjects = "".join(f'<option value="user:{u["id"]}">👤 {e(u["username"])}</option>'
                        for u in store.q("SELECT * FROM users ORDER BY username"))
     subjects += "".join(f'<option value="team:{t["id"]}">👥 {e(t["name"])}</option>'
                         for t in store.q("SELECT * FROM teams ORDER BY name"))
-    body = (f'<h1>{e(h["name"])}</h1><p class="sub">Huella del servidor: <span class="mono">{e(h["host_key"] or "aún no conectado")}</span></p>'
-            '<h2>Quién puede entrar</h2><table><tr><th>Persona o equipo</th><th>Permisos</th><th></th></tr>'
-            + ("".join(grants) or '<tr><td colspan="3" class="muted">Nadie todavía.</td></tr>') + '</table>'
+    body = (f'<h1>{e(h["name"])}</h1><p class="sub">Server fingerprint: <span class="mono">{e(h["host_key"]) if h["host_key"] else "not connected yet"}</span></p>'
+            '<h2>Who can access</h2><table><tr><th>Person or team</th><th>Permissions</th><th></th></tr>'
+            + ("".join(grants) or '<tr><td colspan="3" class="muted">Nobody yet.</td></tr>') + '</table>'
             f'<form class="box" method="post" style="margin-top:12px">{csrf_input(req)}<input type="hidden" name="action" value="grant">'
-            f'<label>Dar acceso a</label><select name="subject">{subjects}</select><div style="margin-top:10px">'
+            f'<label>Grant access to</label><select name="subject">{subjects}</select><div style="margin-top:10px">'
             '<label style="display:inline-flex;gap:6px;margin-right:16px"><input type="checkbox" name="shell" checked> Terminal</label>'
             '<label style="display:inline-flex;gap:6px;margin-right:16px"><input type="checkbox" name="sftp" checked> SFTP</label>'
-            '<label style="display:inline-flex;gap:6px"><input type="checkbox" name="tunnel"> Túneles (-L / -D)</label></div>'
-            '<p><button class="primary">Dar acceso</button></p></form>'
-            '<h2>Datos del host</h2>' + host_form(req, h)
-            + '<h2>Zona peligrosa</h2><div class="actions">'
+            '<label style="display:inline-flex;gap:6px"><input type="checkbox" name="tunnel"> Tunnels (-L / -D)</label></div>'
+            '<p><button class="primary">Grant access</button></p></form>'
+            '<h2>Host details</h2>' + host_form(req, h)
+            + '<h2>Danger zone</h2><div class="actions">'
             f'<form class="inline" method="post">{csrf_input(req)}<input type="hidden" name="action" value="forget_key">'
-            '<button onclick="return confirm(\'¿Aceptar una huella nueva? Hazlo solo si reinstalaste el servidor.\')">'
-            'Olvidar huella</button></form>'
+            '<button onclick="return confirm(\'Accept a new fingerprint? Only do it if you reinstalled the server.\')">'
+            'Forget fingerprint</button></form>'
             f'<form class="inline" method="post">{csrf_input(req)}<input type="hidden" name="action" value="delete">'
-            '<button class="danger" onclick="return confirm(\'¿Eliminar host y sus permisos?\')">Eliminar host</button></form></div>')
+            '<button class="danger" onclick="return confirm(\'Delete the host and its permissions?\')">Delete host</button></form></div>')
     return layout(req, h["name"], body, "hosts")
 
 
-# --- importar hosts de otras apps ----------------------------------------------------
+# --- import hosts from other apps ------------------------------------------------------
 def _importers():
-    """El mismo lector de la app Nexo (nexo/importers.py). En la imagen Docker se copia como
-    nexo_server/importers.py; al correr desde el repo se toma directo de ../nexo."""
+    """The same reader the Nexo app uses (nexo/importers.py). The Docker image copies it as
+    nexo_server/importers.py; when running from the repo it is loaded from ../nexo."""
     try:
         from . import importers  # noqa: PLC0415
         return importers
@@ -896,13 +886,13 @@ def _importers():
         return mod
 
 
-IMPORT_SOURCES = (("", "Detectar por el archivo"), ("mobaxterm", "MobaXterm (.mxtsessions, MobaXterm.ini)"),
-                  ("mremoteng", "mRemoteNG (confCons.xml)"), ("putty", "PuTTY (.reg exportado del registro)"),
+IMPORT_SOURCES = (("", "Detect from the file"), ("mobaxterm", "MobaXterm (.mxtsessions, MobaXterm.ini)"),
+                  ("mremoteng", "mRemoteNG (confCons.xml)"), ("putty", "PuTTY (.reg exported from the registry)"),
                   ("kitty", "KiTTY (.reg)"), ("remmina", "Remmina (.remmina)"))
 
 
 def import_entries(store, entries, source_label, shared=None, team_id=None, perms=(1, 1, 0)):
-    """Crea hosts SSH a partir de entradas del importador. Devuelve (creados, repetidos, sin_credencial, no_ssh)."""
+    """Create SSH hosts from importer entries. Return (created, duplicates, without_credential, not_ssh)."""
     created, dup, nocred, other = [], [], [], {}
     for en in entries:
         if en["protocol"] != "ssh":
@@ -914,7 +904,7 @@ def import_entries(store, entries, source_label, shared=None, team_id=None, perm
         same = store.one("SELECT name FROM hosts WHERE address = ? AND port = ? AND username = ?",
                          en["host"], en["port"], user)
         if same:
-            dup.append(_("{a} → ya está como {b}", a=en["name"], b=same["name"]))
+            dup.append(_("{a} → already exists as {b}", a=en["name"], b=same["name"]))
             continue
         name, n = en["name"][:80] or en["host"], 2
         while store.one("SELECT id FROM hosts WHERE name = ?", name):
@@ -932,7 +922,7 @@ def import_entries(store, entries, source_label, shared=None, team_id=None, perm
         if secret:
             store.run("UPDATE hosts SET secret = ? WHERE id = ?", store.seal(hid, secret), hid)
         if not secret or not user:
-            nocred.append(_("{name} (falta el usuario)", name=name) if not user else name)
+            nocred.append(_("{name} (username missing)", name=name) if not user else name)
         if team_id:
             store.run("INSERT OR IGNORE INTO grants (subject, subject_id, host_id, shell, sftp, tunnel) "
                       "VALUES ('team',?,?,?,?,?)", team_id, hid, *perms)
@@ -947,27 +937,27 @@ async def host_import(req):
         f = req["form"]
         up = f.get("file")
         if not hasattr(up, "file"):
-            redirect("/hosts/import", err="Elige el archivo exportado de la otra app")
+            redirect("/hosts/import", err="Choose the file exported from the other app")
         imp = _importers()
-        fname = os.path.basename(up.filename or "conexiones")
+        fname = os.path.basename(up.filename or "connections")
         raw = up.file.read()
-        # se escribe en una carpeta temporal privada solo mientras se lee, y se borra al terminar
+        # written to a private temporary folder only while it is read, and deleted afterwards
         with tempfile.TemporaryDirectory(dir=store.data_dir) as tmp:
-            path = os.path.join(tmp, re.sub(r"[^A-Za-z0-9._-]", "_", fname)[-80:] or "conexiones")
+            path = os.path.join(tmp, re.sub(r"[^A-Za-z0-9._-]", "_", fname)[-80:] or "connections")
             with open(path, "wb") as fh:
                 fh.write(raw)
             source = f.get("source") or imp.guess_source(path)
             if source not in {k for k, _ in IMPORT_SOURCES if k}:
-                redirect("/hosts/import", err="No reconozco ese archivo. Elige el programa de origen en la lista.")
+                redirect("/hosts/import", err="That file was not recognized. Choose the source program in the list.")
             try:
                 entries, warnings = imp.read_source(source, [path], f.get("mr_password") or None)
             except imp.NeedsPassword as ex:
-                redirect("/hosts/import", err=("La contraseña maestra de mRemoteNG no es correcta" if ex.wrong else
-                                               "Ese archivo de mRemoteNG está protegido: vuelve a subirlo con su contraseña maestra"))
+                redirect("/hosts/import", err=("The mRemoteNG master password is not correct" if ex.wrong else
+                                               "That mRemoteNG file is protected: upload it again with its master password"))
             except imp.ImportError_ as ex:
-                redirect("/hosts/import", err=str(ex))
+                redirect("/hosts/import", err=i18n.importer_en(str(ex)))
             except Exception:  # noqa: BLE001
-                redirect("/hosts/import", err="No se pudo leer el archivo. ¿Es el que exporta esa app?")
+                redirect("/hosts/import", err="The file could not be read. Is it the one that app exports?")
         shared = None
         secret = f.get("secret", "")
         if secret.strip():
@@ -977,7 +967,7 @@ async def host_import(req):
                 try:
                     asyncssh.import_private_key(secret.strip())
                 except Exception:  # noqa: BLE001
-                    redirect("/hosts/import", err="La llave privada común no es válida (¿tiene frase? quítasela antes)")
+                    redirect("/hosts/import", err="The shared private key is not valid (does it have a passphrase? remove it first)")
                 secret = secret.strip() + "\n"
             shared = {"auth": auth, "secret": secret, "user": f.get("user", "").strip()}
         elif f.get("user", "").strip():
@@ -986,65 +976,65 @@ async def host_import(req):
         team_id = team if any(t["id"] == team for t in teams) else None
         label = imp.SOURCES.get(source, source)
         created, dup, nocred, other = import_entries(store, entries, label, shared, team_id)
-        store.audit(req["user"]["username"], "admin.importar_hosts",
-                    f"{label}: {len(created)} creados, {len(dup)} repetidos, {len(nocred)} sin credencial", client_ip(req))
+        store.audit(req["user"]["username"], "admin.import_hosts",
+                    f"{label}: {len(created)} created, {len(dup)} duplicates, {len(nocred)} without credential", client_ip(req))
 
         def lst(title, items, cls=""):
             if not items:
                 return ""
             return (f'<h2>{e(_(title))} ({len(items)})</h2><p class="{cls}">' + ", ".join(e(i) for i in items[:200])
                     + ("…" if len(items) > 200 else "") + "</p>")
-        skipped = [_("{n} de tipo {kind}: {names}", n=len(v), kind=k, names=", ".join(v[:8]) + ("…" if len(v) > 8 else ""))
+        skipped = [_("{n} of type {kind}: {names}", n=len(v), kind=k, names=", ".join(v[:8]) + ("…" if len(v) > 8 else ""))
                    for k, v in other.items()]
-        body = (f'<h1>Importación de {e(label)}</h1><p class="sub">{len(created)} host(s) nuevos en el grupo '
-                f'<b>{e(label)}</b>' + (", con acceso para el equipo elegido" if team_id and created else "") + '.</p>'
-                + lst("Creados", created)
-                + lst("Sin credencial: cárgala en cada host antes de dar acceso", nocred, "flash err")
-                + lst("Ya existían (no se tocaron)", dup, "muted")
-                + lst("No importados: la puerta de Nexo Server solo maneja SSH", skipped, "muted")
-                + lst("Avisos del lector", [w for w in warnings if w], "muted")
-                + '<p><a class="btn" href="/hosts">Ir a hosts</a></p>')
-        return layout(req, "Importación", body, "hosts")
+        body = (f'<h1>Import from {e(label)}</h1><p class="sub">{len(created)} new host(s) in the group '
+                f'<b>{e(label)}</b>' + (", with access for the chosen team" if team_id and created else "") + '.</p>'
+                + lst("Created", created)
+                + lst("No credential: add it to each host before granting access", nocred, "flash err")
+                + lst("Already existed (left untouched)", dup, "muted")
+                + lst("Not imported: the Nexo Server gateway only handles SSH", skipped, "muted")
+                + lst("Reader warnings", [i18n.importer_text(w) for w in warnings if w], "muted")
+                + '<p><a class="btn" href="/hosts">Go to hosts</a></p>')
+        return layout(req, "Import results", body, "hosts")
     opts = "".join(f'<option value="{k}">{e(exact(t))}</option>' for k, t in IMPORT_SOURCES)
-    topts = '<option value="">— ninguno —</option>' + "".join(
+    topts = '<option value="">— none —</option>' + "".join(
         f'<option value="{t["id"]}">{e(t["name"])}</option>' for t in teams)
-    body = ('<h1>Importar hosts</h1><p class="sub">Trae las conexiones SSH que tu equipo ya tiene en otra app. '
-            'Quedan en un grupo con el nombre de esa app. Las de RDP, VNC y otros tipos se informan pero no se '
-            'importan, porque la puerta solo maneja SSH. Las repetidas (misma dirección, puerto y usuario) se saltan.</p>'
+    body = ('<h1>Import hosts</h1><p class="sub">Bring in the SSH connections your team already has in another app. '
+            'They go into a group named after that app. RDP, VNC and other types are listed but not '
+            'imported, because the gateway only handles SSH. Duplicates (same address, port and username) are skipped.</p>'
             f'<form class="box" method="post" enctype="multipart/form-data" style="max-width:820px">{csrf_input(req)}'
-            '<label>Archivo exportado</label><input type="file" name="file" required '
+            '<label>Exported file</label><input type="file" name="file" required '
             'accept=".mxtsessions,.ini,.xml,.reg,.remmina">'
-            f'<label>Programa de origen</label><select name="source">{opts}</select>'
-            '<label>Contraseña maestra de mRemoteNG <span class="muted">(solo si la pusiste; con la de fábrica no hace falta)</span></label>'
+            f'<label>Source program</label><select name="source">{opts}</select>'
+            '<label>mRemoteNG master password <span class="muted">(only if you set one; not needed with the default)</span></label>'
             '<input type="password" name="mr_password" autocomplete="off">'
-            '<h2>Credencial común <span class="muted" style="font-weight:400">(opcional)</span></h2>'
-            '<p class="muted">MobaXterm y PuTTY no exportan contraseñas ni llaves. Si estos servidores usan la misma llave '
-            '(o contraseña), cárgala aquí y se aplica a los que no traigan la suya. Las que vienen en mRemoteNG se respetan.</p>'
-            '<div class="grid2"><div><label>Usuario por defecto</label><input name="user" placeholder="si el origen no lo trae"></div>'
-            '<div><label>Tipo</label><select name="auth"><option value="key">Llave privada</option>'
-            '<option value="password">Contraseña</option></select></div></div>'
-            '<label>Llave privada o contraseña</label><textarea name="secret" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----  …"></textarea>'
-            f'<label>Dar acceso (terminal y SFTP) al equipo</label><select name="team">{topts}</select>'
-            '<p><button class="primary">Importar</button></p></form>')
-    return layout(req, "Importar hosts", body, "hosts")
+            '<h2>Shared credential <span class="muted" style="font-weight:400">(optional)</span></h2>'
+            '<p class="muted">MobaXterm and PuTTY do not export passwords or keys. If these servers use the same key '
+            '(or password), upload it here and it is applied to those without their own. The ones that come with mRemoteNG are kept.</p>'
+            '<div class="grid2"><div><label>Default username</label><input name="user" placeholder="if the source has none"></div>'
+            '<div><label>Type</label><select name="auth"><option value="key">Private key</option>'
+            '<option value="password">Password</option></select></div></div>'
+            '<label>Private key or password</label><textarea name="secret" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----  …"></textarea>'
+            f'<label>Grant access (terminal and SFTP) to the team</label><select name="team">{topts}</select>'
+            '<p><button class="primary">Import</button></p></form>')
+    return layout(req, "Import hosts", body, "hosts")
 
 
-# --- auditoría -------------------------------------------------------------------
+# --- audit ----------------------------------------------------------------------
 def audit_table(rows):
     if not rows:
-        return '<p class="muted">Sin eventos.</p>'
-    return ('<table><tr><th>Fecha</th><th>Quién</th><th>Acción</th><th>Detalle</th><th>IP</th></tr>' + "".join(
+        return '<p class="muted">No events.</p>'
+    return ('<table><tr><th>Date</th><th>Who</th><th>Action</th><th>Detail</th><th>IP</th></tr>' + "".join(
         f'<tr><td>{fmt_ts(r["ts"])}</td><td>{e(r["actor"])}</td><td class="mono">{e(r["action"])}</td>'
         f'<td>{e(r["detail"])}</td><td class="mono muted">{e(r["ip"])}</td></tr>' for r in rows) + "</table>")
 
 
 async def audit(req):
     rows = req.app["store"].q("SELECT * FROM audit ORDER BY ts DESC LIMIT 500")
-    return layout(req, "Auditoría", '<h1>Auditoría</h1><p class="sub">Últimos 500 eventos (ingresos, accesos, '
-                  'cambios de administración).</p>' + audit_table(rows), "audit")
+    return layout(req, "Audit", '<h1>Audit</h1><p class="sub">Last 500 events (logins, access, '
+                  'administration changes).</p>' + audit_table(rows), "audit")
 
 
-# --- API para la app ------------------------------------------------------------------
+# --- API for the app -----------------------------------------------------------------
 def _bearer(req):
     h = req.headers.get("Authorization", "")
     return h[7:] if h.startswith("Bearer ") else ""
@@ -1052,7 +1042,7 @@ def _bearer(req):
 
 def _server_meta(req):
     return {"version": req.app["version"], "api": API_VERSION, "min_client": MIN_CLIENT,
-            "download_url": req.app["cfg"].public_url.rstrip("/") + "/descargar"}
+            "download_url": req.app["cfg"].public_url.rstrip("/") + "/download"}
 
 
 async def api_info(req):
@@ -1062,8 +1052,8 @@ async def api_info(req):
 
 
 def _client_too_old(client):
-    """La app manda «Nexo/2.11.0 (linux)». Las anteriores mandaban solo «Nexo»: esas se aceptan,
-    porque toda app que sabe conectarse a una organización ya cumple la mínima actual."""
+    """The app sends "Nexo/2.11.0 (linux)". Older ones sent just "Nexo": those are accepted, because
+    every app that can connect to an organization already meets the current minimum."""
     m = re.match(r"Nexo/(\d+(?:\.\d+)*)", client or "")
     return bool(m) and ver_tuple(m.group(1)) < ver_tuple(MIN_CLIENT)
 
@@ -1072,28 +1062,28 @@ async def api_login(req):
     store, cfg = req.app["store"], req.app["cfg"]
     ip = client_ip(req)
     if too_many_fails(ip):
-        return web.json_response({"error": "Demasiados intentos. Espera unos minutos."}, status=429)
+        return web.json_response({"error": "Too many attempts. Wait a few minutes."}, status=429)
     try:
         data = await req.json()
     except Exception:  # noqa: BLE001
-        return web.json_response({"error": "JSON inválido"}, status=400)
+        return web.json_response({"error": exact("Invalid JSON")}, status=400)
     if not isinstance(data, dict):
-        return web.json_response({"error": "JSON inválido"}, status=400)
+        return web.json_response({"error": exact("Invalid JSON")}, status=400)
     client = str(data.get("client", "app"))[:80]
     if _client_too_old(client):
-        return web.json_response({"error": f"Tu versión de Nexo es muy antigua para este servidor (mínimo {MIN_CLIENT}). "
-                                           f"Actualízala desde {cfg.public_url.rstrip('/')}/descargar",
+        return web.json_response({"error": _("Your Nexo version is too old for this server (minimum {v}). Update it from {url}",
+                                             v=MIN_CLIENT, url=cfg.public_url.rstrip("/") + "/download"),
                                   "code": "client_too_old", **_server_meta(req)}, status=426)
     u, err = store.check_login(data.get("username", ""), data.get("password", ""), data.get("totp", ""))
     if u is None:
         WEB_FAILS.setdefault(ip, []).append(time.time())
-        store.audit(str(data.get("username", ""))[:60], "app.login_fallido", err, ip)
-        return web.json_response({"error": err}, status=401)
+        store.audit(str(data.get("username", ""))[:60], "app.login_failed", err, ip)
+        return web.json_response({"error": exact(err)}, status=401)
     if not u["totp_enabled"]:
-        return web.json_response({"error": f"Primero activa tu 2FA entrando a {cfg.public_url}"}, status=403)
+        return web.json_response({"error": _("First enable your 2FA by signing in at {url}", url=cfg.public_url)}, status=403)
     if u["must_change_pw"]:
-        return web.json_response({"error": f"Debes cambiar tu contraseña temporal en {cfg.public_url}"}, status=403)
-    tok, _ = store.issue_token(u["id"], "app", cfg.token_hours, client)
+        return web.json_response({"error": _("You must change your temporary password at {url}", url=cfg.public_url)}, status=403)
+    tok, _x = store.issue_token(u["id"], "app", cfg.token_hours, client)
     store.audit(u["username"], "app.login", client, ip)
     return web.json_response({"token": tok, "expires": time.time() + cfg.token_hours * 3600,
                               "username": u["username"], "name": cfg.org_name, "ssh_host": cfg.public_host,
@@ -1103,15 +1093,20 @@ async def api_login(req):
 
 async def api_hosts(req):
     store = req.app["store"]
-    u, _ = store.token_user(_bearer(req), "app")
+    u, _x = store.token_user(_bearer(req), "app")
     if u is None:
-        return web.json_response({"error": "Sesión expirada o revocada"}, status=401)
+        return web.json_response({"error": exact("Session expired or revoked")}, status=401)
     return web.json_response({"username": u["username"], "hosts": store.allowed_hosts(u["id"])})
 
 
 async def api_logout(req):
     req.app["store"].revoke_token(_bearer(req))
     return web.json_response({"ok": True})
+
+
+async def download_redirect(req):
+    """/descargar was the download page up to 1.1.1; invitations already sent still link to it."""
+    raise web.HTTPMovedPermanently("/download")
 
 
 async def healthz(req):
@@ -1153,7 +1148,8 @@ def make_app(store, cfg, fingerprint, version):
     r.add_get("/hosts", hosts)
     r.add_route("*", "/hosts/new", host_new)
     r.add_route("*", "/hosts/import", host_import)
-    r.add_get("/descargar", download_page)
+    r.add_get("/download", download_page)
+    r.add_get("/descargar", download_redirect)
     r.add_route("*", "/hosts/{hid:\\d+}", host_edit)
     r.add_get("/audit", audit)
     r.add_get("/api/v1/info", api_info)
