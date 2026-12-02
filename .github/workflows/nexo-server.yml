@@ -60,6 +60,7 @@ jobs:
           curl -fsS http://127.0.0.1:18080/download | grep -q "snap install nexo"
           curl -fsSL http://127.0.0.1:18080/descargar | grep -q "snap install nexo"
           curl -fsS "http://127.0.0.1:18080/login?lang=es" | grep -q "Contraseña"
+          curl -fsSI http://127.0.0.1:18080/login | grep -i "content-security-policy" | grep -q "wasm-unsafe-eval"
           docker logs nx 2>&1 | grep -q "first administrator created"
           test ! -e /tmp/nexo-data/master.key
           docker exec nx python -c "import nexo_server.importers"

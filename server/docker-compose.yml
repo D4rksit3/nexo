@@ -1,11 +1,11 @@
 # Nexo Server: SSH gateway + admin panel.
-# 1) Generate a master key:  docker run --rm ghcr.io/d4rksit3/nexo-server:1.1.2 python -m nexo_server gen-key
+# 1) Generate a master key:  docker run --rm ghcr.io/d4rksit3/nexo-server:1.1.3 python -m nexo_server gen-key
 #    and keep it OUTSIDE this server (without it the host credentials cannot be decrypted).
 # 2) Change the "environment" values.  3) docker compose up -d
 # 4) docker compose logs nexo   -> the first administrator's temporary password is printed there.
 services:
   nexo:
-    image: ghcr.io/d4rksit3/nexo-server:1.1.2
+    image: ghcr.io/d4rksit3/nexo-server:1.1.3
     # to build it from source (repo root):
     # build: { context: .., dockerfile: server/Dockerfile }
     container_name: nexo-server

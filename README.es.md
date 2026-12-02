@@ -301,7 +301,7 @@ curl -fsSLO https://raw.githubusercontent.com/D4rksit3/nexo/main/server/docker-c
 Primero genera la **llave maestra**, la que cifra las credenciales de tus servidores:
 
 ```bash
-docker run --rm ghcr.io/d4rksit3/nexo-server:1.1.2 python -m nexo_server gen-key
+docker run --rm ghcr.io/d4rksit3/nexo-server:1.1.3 python -m nexo_server gen-key
 ```
 
 Guárdala en tu gestor de contraseñas, **fuera** del servidor: sin ella las credenciales no se pueden

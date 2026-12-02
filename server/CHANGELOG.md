@@ -3,6 +3,12 @@
 Server releases are published as an image at `ghcr.io/d4rksit3/nexo-server` from the
 `server-vX.Y.Z` tags.
 
+## 1.1.3 (2026-12-02)
+
+- Fix: session recordings did not play in the panel (the player stayed on an error icon). The page's
+  security policy blocked the WebAssembly the player needs; it now allows `'wasm-unsafe-eval'`
+  (WebAssembly only, not `eval`)
+
 ## 1.1.2 (2026-12-01)
 
 - Code, logs, comments, docs and messages are now in **English**. The panel is written in English
