@@ -139,10 +139,11 @@ class Api:
     def _settings(self):
         s = self._vault.data.get("settings", {})
         return {"autolock_min": int(s.get("autolock_min", AUTOLOCK_DEFAULT_MIN)),
-                "lock_on_screen": bool(s.get("lock_on_screen", True))}
+                "lock_on_screen": bool(s.get("lock_on_screen", True)),
+                "auto_reconnect": bool(s.get("auto_reconnect", True))}
 
     @needs_vault
-    def set_settings(self, autolock_min=None, lock_on_screen=None):
+    def set_settings(self, autolock_min=None, lock_on_screen=None, auto_reconnect=None):
         s = self._vault.data["settings"]
         if autolock_min is not None:
             m = int(autolock_min)
@@ -151,6 +152,8 @@ class Api:
             s["autolock_min"] = m
         if lock_on_screen is not None:
             s["lock_on_screen"] = bool(lock_on_screen)
+        if auto_reconnect is not None:
+            s["auto_reconnect"] = bool(auto_reconnect)
         self._vault.save()
         return {"ok": True, "settings": self._settings()}
 

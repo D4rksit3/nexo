@@ -136,6 +136,7 @@ class Window(Gtk.ApplicationWindow):
         menu.append("Exportar conexiones…", "app.export-connections")
         menu.append("Cambiar contraseña maestra", "app.change-password")
         menu.append("Autobloqueo…", "app.autolock")
+        menu.append("Reconectar automáticamente", "app.auto-reconnect")
         look = Gio.Menu()
         look.append("Fondo animado (ASCII)", "app.ascii-bg")
         menu.append_section(None, look)
@@ -1196,6 +1197,10 @@ class NexoApp(Gtk.Application):
         a = Gio.SimpleAction.new("autolock", None)
         a.connect("activate", lambda *_: self.autolock_settings())
         self.add_action(a)
+        # se guarda en la bóveda (settings): su estado real se carga al desbloquear
+        a = Gio.SimpleAction.new_stateful("auto-reconnect", None, GLib.Variant.new_boolean(True))
+        a.connect("change-state", self._toggle_auto_reconnect)
+        self.add_action(a)
         a = Gio.SimpleAction.new("check-updates", None)
         a.connect("activate", lambda *_: self.check_updates(manual=True))
         self.add_action(a)
@@ -1224,6 +1229,27 @@ class NexoApp(Gtk.Application):
         if self.win:
             for bg in (self.win.welcome_bg, self.win.lock_bg):
                 bg.refresh()
+
+    def _toggle_auto_reconnect(self, action, value):
+        if not self.vault.unlocked:
+            return
+        on = value.get_boolean()
+        action.set_state(value)
+        self.vault.data["settings"]["auto_reconnect"] = on
+        self.vault.save()
+        if not on:
+            self._stop_auto_retries()
+        self.toast("Reconexión automática " + ("activada" if on else "desactivada: usa «Reconectar» cuando se caiga una sesión"))
+
+    def _stop_auto_retries(self):
+        """Al apagarla, las cuentas regresivas que ya corren se detienen (queda el botón Reconectar)."""
+        for p in list(self.pane_registry.values()):
+            if getattr(p, "card", None) is not None and p.card.retrying:
+                p._stop_auto()
+        for page in self.win.nb.get_children() if self.win else []:   # pestañas SFTP
+            card = getattr(page, "card", None)
+            if card is not None and card.retrying and hasattr(page, "_stop_auto"):
+                page._stop_auto()
 
     # --- actualizaciones -------------------------------------------------
     def _toggle_update_notify(self, action, value):
@@ -1562,6 +1588,9 @@ class NexoApp(Gtk.Application):
 
     def on_unlocked(self):
         GLib.idle_add(lambda: (self.win.sync_rail(), False)[1])
+        a = self.lookup_action("auto-reconnect")
+        if a is not None:
+            a.set_state(GLib.Variant.new_boolean(bool(self.settings.get("auto_reconnect", True))))
         GLib.timeout_add(600, lambda: (self.refresh_orgs(), False)[1])
         self.last_activity = GLib.get_monotonic_time()
         self.win.reload_hosts()

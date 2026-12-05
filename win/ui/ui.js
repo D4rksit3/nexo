@@ -359,3 +359,16 @@ function connCard(host) {
 /* Espera antes del intento n de reconexión automática: 3, 6, 12, 24, 48, 60, 60… s */
 function retryDelay(n) { return Math.min(60, 3 * 2 ** (n - 1)); }
 const AUTO_MAX = 10;
+
+/* Apagar la reconexión automática detiene las cuentas regresivas que ya corren. */
+function stopAutoRetries() {
+  for (const t of tabs.values()) {
+    for (const c of [t.card, t.rcard]) {
+      if (c && c.retrying) {
+        t.autoN = 0;
+        const acts = t.kind === "sftp" ? sftpActions(t, false) : baseActions(t);
+        c.fail(c.title, c.text, acts);
+      }
+    }
+  }
+}

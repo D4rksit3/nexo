@@ -303,6 +303,19 @@ async function openSettings() {
   body.push(field("Bloquear tras un tiempo sin uso", minutes), onScreen,
             btn("Cambiar contraseña maestra…", { cls: "small", icon: "shield-lock", onClick: changePassword }));
 
+  // Conexiones
+  body.push(el("div", "section-label", "CONEXIONES"));
+  const autoRe = check("Reconectar automáticamente si se cae una sesión SSH o SFTP", SETTINGS.auto_reconnect !== false);
+  autoRe.input.addEventListener("change", async () => {
+    const r = await call("set_settings", null, null, autoRe.input.checked);
+    if (!r.ok) return;
+    SETTINGS = r.settings;
+    if (!SETTINGS.auto_reconnect) stopAutoRetries();
+  });
+  body.push(autoRe, el("p", "muted small",
+    "Solo tras una caída de una sesión que ya funcionaba (VPN, red, reinicio del servidor): reintenta a los " +
+    "3, 6, 12, 24, 48 y 60 s, hasta 10 veces. Desactivado, queda el botón «Reconectar»."));
+
   // Bóveda
   body.push(el("div", "section-label", "BÓVEDA"));
   body.push(el("p", "muted small", (INFO.store
