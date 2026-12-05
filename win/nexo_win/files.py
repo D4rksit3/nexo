@@ -184,6 +184,23 @@ class FileSession:
         t = self.client.get_transport() if self.client else None
         return bool(t and t.is_active())
 
+    def reconnect(self):
+        """Tras una caída: conexión nueva en la misma pestaña (las ediciones abiertas siguen)."""
+        self._drop_client()
+        self.cancel.clear()
+        self.job = None
+        return self.connect()
+
+    def _drop_client(self):
+        old = (self.ui, self.xfer, self.client, getattr(self.client, "_nexo_jump", None))
+        self.ui = self.xfer = self.client = None
+        for c in old:
+            try:
+                if c is not None:
+                    c.close()
+            except Exception:  # noqa: BLE001
+                pass
+
     def close(self):
         self.closed = True
         self.cancel.set()

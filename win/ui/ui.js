@@ -275,3 +275,87 @@ function fileKind(name, isDir, isLink) {
   const ext = dot >= 0 ? low.replace(/^\.+/, "").slice(dot + 1) : "";
   return FILE_EXT[ext] || (isLink ? "link" : "file");
 }
+
+/* Tarjeta de estado de conexión sobre una terminal o un panel:
+     busy(título, texto, alCancelar)  → spinner, contador de segundos y «Cancelar»
+     fail(título, texto, acciones)    → alerta + botones [[etiqueta, fn, principal], …]
+     retryIn(seg, intento, fn)        → «Reconectando en N s…» y llama a fn al llegar a 0
+     hide()                                                                                  */
+function connCard(host) {
+  const root = el("div", "conn-card");
+  root.hidden = true;
+  const top = el("div", "conn-top");
+  const spin = el("span", "conn-spin");
+  const warn = icon("exclamation-triangle");
+  warn.classList.add("conn-warn");
+  const title = el("span", "conn-title");
+  top.append(spin, warn, title);
+  const text = el("div", "conn-text");
+  const retry = el("div", "conn-retry");
+  const btns = el("div", "conn-btns");
+  root.append(top, text, retry, btns);
+  host.append(root);
+  let tick = null, rtimer = null, base = "";
+  const stop = () => {
+    clearInterval(tick); clearInterval(rtimer); tick = rtimer = null;
+    retry.hidden = true;
+  };
+  const buttons = actions => {
+    btns.replaceChildren();
+    for (const [label, fn, main] of actions) {
+      const b = btn(label, { cls: "small" + (main ? " primary" : ""), onClick: fn });
+      btns.append(b);
+    }
+    btns.hidden = !actions.length;
+  };
+  const card = {
+    root, mode: null,
+    get title() { return title.textContent; },
+    get text() { return text.textContent; },
+    busy(t, msg = "", onCancel = null) {
+      stop();
+      card.mode = "busy";
+      root.classList.remove("error");
+      title.textContent = t;
+      base = msg;
+      text.textContent = msg;
+      text.hidden = !msg;
+      spin.hidden = false; warn.hidden = true;
+      buttons(onCancel ? [["Cancelar", onCancel, false]] : []);
+      const t0 = Date.now();
+      tick = setInterval(() => {
+        const s = Math.floor((Date.now() - t0) / 1000);
+        if (s >= 3) { text.textContent = base ? `${base}  ·  ${s} s` : `${s} s`; text.hidden = false; }
+      }, 1000);
+      root.hidden = false;
+    },
+    fail(t, msg = "", actions = []) {
+      stop();
+      card.mode = "fail";
+      root.classList.add("error");
+      title.textContent = t;
+      text.textContent = msg;
+      text.hidden = !msg;
+      spin.hidden = true; warn.hidden = false;
+      buttons(actions);
+      root.hidden = false;
+    },
+    retryIn(seconds, attempt, fn) {
+      clearInterval(rtimer);
+      let left = seconds;
+      const paint = () => { retry.textContent = `Reconectando en ${left} s…  (intento ${attempt})`; retry.hidden = false; };
+      paint();
+      rtimer = setInterval(() => {
+        left -= 1;
+        if (left <= 0) { clearInterval(rtimer); rtimer = null; fn(); return; }
+        paint();
+      }, 1000);
+    },
+    get retrying() { return rtimer !== null; },
+    hide() { stop(); card.mode = null; root.hidden = true; },
+  };
+  return card;
+}
+/* Espera antes del intento n de reconexión automática: 3, 6, 12, 24, 48, 60, 60… s */
+function retryDelay(n) { return Math.min(60, 3 * 2 ** (n - 1)); }
+const AUTO_MAX = 10;

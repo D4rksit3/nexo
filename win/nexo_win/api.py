@@ -767,6 +767,13 @@ class Api:
             return self._register(SshSession(self._vault, host, pw, int(cols), int(rows)))
         return self._register(LocalSession(int(cols), int(rows)))
 
+    def cancel_session(self, sid):
+        """Cancelar mientras conecta: la sesión queda registrada para «Reconectar»."""
+        s = self._sessions.get(sid)
+        if s is not None and hasattr(s, "cancel"):
+            s.cancel()
+        return {"ok": True}
+
     def close_session(self, sid):
         for store in (self._sessions, self._files, self._dbs):
             s = store.pop(sid, None)
@@ -807,6 +814,15 @@ class Api:
         if fs is None:
             raise ValueError("La pestaña SFTP ya no está conectada")
         return fs
+
+    def sftp_alive(self, sid):
+        fs = self._files.get(sid)
+        return {"ok": True, "alive": bool(fs and fs.alive()), "busy": bool(fs and fs.job and fs.job.get("running"))}
+
+    @guarded
+    def sftp_reconnect(self, sid):
+        home = self._fs(sid).reconnect()
+        return {"ok": True, "home": home}
 
     @guarded
     def sftp_list(self, sid, path):

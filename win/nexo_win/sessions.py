@@ -61,8 +61,10 @@ class Session:
         """Mensaje propio de Nexo dentro de la terminal (atenuado o en color ANSI)."""
         self.output(f"\r\n\x1b[{color}m{text}\x1b[0m\r\n".encode())
 
-    def status(self, state, message="", code=None):
-        self._emit(json.dumps({"t": "status", "state": state, "msg": message, "code": code}))
+    def status(self, state, message="", code=None, **extra):
+        """connecting | connected | closed. En closed: lost=True si se cortó una sesión que ya
+        funcionaba (sin código de salida), failed=True si nunca llegó a conectar."""
+        self._emit(json.dumps({"t": "status", "state": state, "msg": message, "code": code, **extra}))
 
     # --- a implementar ---------------------------------------------------
     def start(self):
@@ -91,6 +93,7 @@ class SshSession(Session):
             self.host["password"] = password
         self.client = None
         self.chan = None
+        self.cancelled = False
 
     def start(self):
         threading.Thread(target=self._run, name=f"ssh-{self.id}", daemon=True).start()
@@ -105,15 +108,25 @@ class SshSession(Session):
         if h.get("jump"):
             j = self.vault.host(h["jump"])
             via = f" vía {j['name']}" if j else ""
-        self.status("connecting")
-        self.notice(f"Conectando a {target}{'' if port == 22 else ':' + str(port)}{via}…")
+        where = f"{target}{'' if port == 22 else ':' + str(port)}{via}"
+        self.status("connecting", where)
+        self.notice(f"Conectando a {where}…")
         try:
             self.client = conn.paramiko_client(self.vault, h)
+            if self.cancelled:
+                raise _Cancelled()
+            # keepalive: un enlace caído (VPN, red) se nota en ~1 min en vez de quedar colgado
+            self.client.get_transport().set_keepalive(20)
             self.chan = self.client.invoke_shell(term="xterm-256color", width=self.cols, height=self.rows)
             self.chan.settimeout(None)
         except Exception as e:  # noqa: BLE001 — se muestra tal cual en la pestaña
+            self._cleanup()
+            if self.cancelled or isinstance(e, _Cancelled):
+                return
             self.notice(f"No se pudo conectar: {_reason(e)}", "31")
-            self.status("closed", _reason(e))
+            self.status("closed", _reason(e), failed=True)
+            return
+        if self.cancelled:
             self._cleanup()
             return
         self.alive = True
@@ -128,9 +141,18 @@ class SshSession(Session):
             pass
         code = self.chan.recv_exit_status() if self.chan.exit_status_ready() else None
         self.alive = False
-        self.notice("Conexión cerrada" + (f" (código {code})" if code not in (None, 0) else "")
-                    + ". Enter para reconectar.")
-        self.status("closed", code=code)
+        if self.cancelled:
+            self._cleanup()
+            return
+        # sin código de salida (paramiko da -1 si el canal se cerró sin él) = el canal se cortó:
+        # red, VPN, servidor reiniciado. Un `exit N` del usuario sí trae su código.
+        if code == -1:
+            code = None
+        lost = code is None
+        why = "El servidor dejó de responder o cerró la conexión." if lost else ""
+        self.notice(("Se perdió la conexión" if lost else "Conexión cerrada")
+                    + (f" (código {code})" if code not in (None, 0) else "") + ". Enter para reconectar.")
+        self.status("closed", why, code=code, lost=lost)
         self._cleanup()
 
     def write(self, data):
@@ -153,10 +175,21 @@ class SshSession(Session):
             except Exception:  # noqa: BLE001
                 pass
 
+    def cancel(self):
+        """Corta un intento de conexión en curso; la pestaña sigue para poder reintentar."""
+        self.cancelled = True
+        self.alive = False
+        self._cleanup()
+
     def close(self):
+        self.cancelled = True
         self.alive = False
         self.detach()
         self._cleanup()
+
+
+class _Cancelled(Exception):
+    pass
 
 
 def _reason(e):
@@ -168,8 +201,8 @@ def _reason(e):
         return "usuario, contraseña o llave rechazados"
     if isinstance(e, socket.timeout):
         return "el servidor no responde (tiempo agotado)"
-    if isinstance(e, ConnectionRefusedError):
-        return "conexión rechazada (¿puerto correcto?)"
+    if isinstance(e, ConnectionRefusedError) or type(e).__name__ == "NoValidConnectionsError":
+        return "conexión rechazada (¿servicio SSH caído o puerto cerrado?)"
     if isinstance(e, socket.gaierror):
         return "no se encontró el host (revisa el nombre)"
     return str(e) or type(e).__name__

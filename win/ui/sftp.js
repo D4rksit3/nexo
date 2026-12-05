@@ -20,18 +20,88 @@ async function openSftp(h, password = null) {
   }
   const t = addTab("sftp", h.name, "folder2-open");
   t.host = h;
-  t.pane.append(el("div", "loading", `Conectando a ${hostSub(h)}…`));
+  t.password = password;
+  t.card = connCard(t.pane);
+  t.reconnect = () => sftpOpen(t);
+  t.onClose = () => t.card.hide();
   activate(t.id);
-  const r = await call("open_sftp", h.id, password);
+  sftpOpen(t);
+}
+/* Primera conexión (o reintento antes de que la pestaña se haya armado). */
+async function sftpOpen(t) {
+  const h = t.host;
+  const attempt = (t.attempt || 0) + 1;
+  t.attempt = attempt;
+  setState(t, "connecting");
+  // open_sftp no se puede interrumpir: «Cancelar» abandona este intento y cierra lo que llegue
+  t.card.busy(`Conectando a ${h.name}`, hostSub(h), () => {
+    t.attempt += 1;
+    setState(t, "closed");
+    t.card.fail("Conexión cancelada", hostSub(h), sftpActions(t, false));
+  });
+  const r = await call("open_sftp", h.id, t.password);
+  if (!tabs.has(t.id) || t.attempt !== attempt) {   // pestaña cerrada o intento cancelado
+    if (r.ok) api.close_session(r.sid);
+    return;
+  }
   if (!r.ok) {
     setState(t, "closed");
-    t.pane.replaceChildren(errorBox(r.error, () => { closeTab(t.id); openSftp(h, password); }));
+    t.card.fail("No se pudo conectar", r.error, sftpActions(t, false));
     return;
   }
   setState(t, "connected");
+  t.card.hide();
   t.sid = r.sid;
-  t.password = password;
   buildSftp(t, r.home);
+}
+function sftpActions(t, auto) {
+  const acts = [[auto ? "Reconectar ahora" : "Reconectar", () => (t.remote ? sftpReconnect(t) : sftpOpen(t)), true]];
+  if (auto) acts.push(["No reintentar", () => {
+    t.autoN = 0;
+    const c = t.remote ? t.rcard : t.card;
+    c.fail(c.title, c.text, sftpActions(t, false));
+  }, false]);
+  acts.push(["Cerrar pestaña", () => closeTab(t.id), false]);
+  return acts;
+}
+/* La conexión de una pestaña ya armada se cayó: tarjeta sobre el panel del servidor. */
+function sftpLost(t, msg) {
+  if (t.lost || !tabs.has(t.id)) return;
+  t.lost = true;
+  t.autoN = 0;
+  setState(t, "closed");
+  t.remote.root.classList.add("offline");
+  setStatus(t, `✖ Conexión perdida: ${msg}`, true);
+  sftpScheduleRetry(t, "Se perdió la conexión", msg);
+}
+function sftpScheduleRetry(t, title, msg) {
+  const auto = SETTINGS.auto_reconnect !== false && t.autoN < AUTO_MAX;
+  t.rcard.fail(title, msg, sftpActions(t, auto));
+  if (auto) {
+    t.autoN += 1;
+    t.rcard.retryIn(retryDelay(t.autoN), t.autoN, () => { if (tabs.has(t.id) && t.lost) sftpReconnect(t); });
+  }
+}
+async function sftpReconnect(t) {
+  if (t.reconnecting) return;
+  t.reconnecting = true;
+  setState(t, "connecting");
+  t.rcard.busy(`Reconectando a ${t.host.name}`, hostSub(t.host));
+  const r = await call("sftp_reconnect", t.sid);
+  t.reconnecting = false;
+  if (!tabs.has(t.id)) return;
+  if (!r.ok) {
+    setState(t, "closed");
+    sftpScheduleRetry(t, "No se pudo conectar", r.error);
+    return;
+  }
+  t.lost = false;
+  t.autoN = 0;
+  setState(t, "connected");
+  t.rcard.hide();
+  t.remote.root.classList.remove("offline");
+  const ok = await t.remote.load(t.remote.cwd || r.home, true);
+  if (ok) setStatus(t, `Reconectado a ${t.host.name}`);
 }
 function errorBox(text, retry) {
   const b = el("div", "error-box");
@@ -57,9 +127,16 @@ function buildSftp(t, home) {
   status.append(msg, bar, cancel);
   t.pane.append(wrap, status);
   Object.assign(t, { local, remote, status: { msg, bar, fill, cancel } });
-  t.onClose = () => { clearInterval(t.poll); api.close_session(t.sid); };
+  t.rcard = connCard(remote.root);
+  // revisa el enlace cada 5 s (fuera de las transferencias, que ya avisan si fallan)
+  t.watch = setInterval(async () => {
+    if (t.lost || t.reconnecting || !tabs.has(t.id)) return;
+    const a = await call("sftp_alive", t.sid);
+    if (a.ok && !a.alive && !a.busy) sftpLost(t, "El servidor dejó de responder o cerró la conexión.");
+  }, 5000);
+  t.onClose = () => { clearInterval(t.poll); clearInterval(t.watch); t.rcard.hide(); api.close_session(t.sid); };
   t.focus = () => (t.lastPane || remote).list.focus();
-  t.reconnect = () => { closeTab(t.id); openSftp(t.host, t.password); };
+  t.reconnect = () => sftpReconnect(t);
   local.load(INFO.home);
   remote.load(home);
 }
@@ -112,7 +189,7 @@ function makeFilePane(t, side, title, iconName) {
     const r = isRemote ? await call("sftp_list", t.sid, dir) : await call("local_list", dir);
     if (!r.ok) {
       setStatus(t, `${isRemote ? t.host.name : "Este equipo"}: ${r.error}`, true);
-      if (isRemote && /conectad|cerrad|Socket|EOF/i.test(r.error)) setState(t, "closed");
+      if (isRemote && /conectad|cerrad|Socket|EOF/i.test(r.error)) sftpLost(t, r.error);
       return false;
     }
     const prev = p.cwd;

@@ -95,6 +95,32 @@ input { font: inherit; color: var(--c-fg); }
 .tab .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--c-dim); flex: none; }
 .tab .dot.connected { background: #3ddc84; } .tab .dot.connecting { background: #f2c66d; }
 .tab .dot.closed { background: #ff6b7a; }
+.tab .dot.connecting { width: 9px; height: 9px; background: transparent; border: 2px solid #f2c66d;
+                       border-top-color: transparent; animation: nx-spin .8s linear infinite; box-sizing: border-box; }
+@keyframes nx-spin { to { transform: rotate(360deg); } }
+
+/* tarjeta de estado de conexión (terminal y SFTP) */
+.conn-card { position: absolute; inset: 0; margin: auto; width: fit-content; height: fit-content; z-index: 20;
+             display: flex; flex-direction: column; align-items: center; gap: 10px; min-width: 300px; max-width: min(620px, 92%); box-sizing: border-box;
+             padding: 18px 26px; border-radius: 10px; border: 1px solid var(--c-border2);
+             background: color-mix(in srgb, var(--c-surf) 96%, transparent); box-shadow: 0 10px 32px rgba(0,0,0,.45); }
+.conn-card[hidden] { display: none; }
+.conn-card.error { border-color: color-mix(in srgb, #ff6b7a 55%, transparent); }
+.conn-top { display: flex; align-items: center; gap: 10px; }
+.conn-title { font-size: 14px; font-weight: 600; color: var(--c-fg); }
+.conn-card.error .conn-title, .conn-warn { color: #ff6b7a; }
+.conn-warn { width: 18px; height: 18px; }
+.conn-spin { width: 18px; height: 18px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--c-fg) 25%, transparent);
+             border-top-color: var(--c-acc); animation: nx-spin .8s linear infinite; box-sizing: border-box; }
+.conn-spin[hidden], .conn-warn[hidden], .conn-text[hidden], .conn-retry[hidden], .conn-btns[hidden] { display: none; }
+.conn-text { font: 12px var(--font-mono); color: var(--c-dim); text-align: center; white-space: pre-wrap;
+             word-break: break-word; user-select: text; }
+.conn-retry { font-size: 12px; color: var(--c-acc); }
+.conn-btns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+.conn-btns button { white-space: nowrap; }
+.fpane.remote { position: relative; }
+.fpane.offline > :not(.conn-card) { opacity: .45; pointer-events: none; }
+
 .tab .x { width: 20px; height: 20px; border-radius: 5px; display: grid; place-items: center; opacity: .6; }
 .tab .x:hover { opacity: 1; background: color-mix(in srgb, var(--c-fg) 10%, transparent); }
 .tab .x .ic { width: 10px; height: 10px; }

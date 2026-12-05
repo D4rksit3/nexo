@@ -196,10 +196,11 @@ function newTerminalTab(title, kind) {
   term.loadAddon(fit);
   term.loadAddon(new WebLinksAddon.WebLinksAddon((e, uri) => api.open_url(uri)));
   term.open(t.pane);
-  Object.assign(t, { term, fit, ws: null, sid: null });
+  Object.assign(t, { term, fit, ws: null, sid: null, card: connCard(t.pane), autoN: 0 });
   t.onShow = () => fitTab(t);
   t.focus = () => term.focus();
   t.onClose = () => {
+    t.card.hide();
     if (t.ws) { t.ws.onclose = null; t.ws.close(); }
     if (t.sid) api.close_session(t.sid);
     term.dispose();
@@ -256,6 +257,7 @@ function attach(t, r) {
           return;
         }
         setState(t, m.state);
+        if (t.termKind === "ssh") sshStatus(t, m);
       }
       return;
     }
@@ -269,6 +271,7 @@ function sendResize(t) {
 const enc = new TextEncoder();
 function wireTerminal(t) {
   t.term.onData(d => {
+    if (t.state === "connecting" && d === "\x1b" && t.card.mode === "busy") { cancelConnect(t); return; }
     if (t.state === "closed") {
       if (d === "\r") reconnect(t);
       else if (d === "\x04") closeTab(t.id);   // Ctrl+D en una sesión terminada
@@ -358,8 +361,49 @@ async function openLocal() {
   if (!r.ok) { t.term.write(`\r\n\x1b[31m${r.error}\x1b[0m\r\n`); setState(t, "closed"); return; }
   attach(t, r);
 }
+// --- estado de la conexión SSH: tarjeta «Conectando…» / «Se perdió la conexión» ---
+function sshStatus(t, m) {
+  if (m.state === "connecting") {
+    t.card.busy(`Conectando a ${t.title}`, m.msg || "", () => cancelConnect(t));
+  } else if (m.state === "connected") {
+    t.card.hide();
+    if (!m.lost) t.autoN = 0;
+  } else if (m.state === "closed") {
+    sshFailure(t, m);
+  }
+}
+function sshFailure(t, m) {
+  const lost = !!m.lost;              // la sesión funcionaba y se cortó
+  if (lost) t.autoN = 0;
+  let title, text = m.msg || "";
+  if (lost) title = "Se perdió la conexión";
+  else if (m.failed) title = "No se pudo conectar";
+  else { title = "Sesión terminada"; text = text || (m.code != null ? `El servidor cerró la sesión (código ${m.code}).` : ""); }
+  // Reconexión automática solo tras una caída (o mientras dura esa racha de reintentos)
+  const auto = SETTINGS.auto_reconnect !== false && (lost || (m.failed && t.autoN > 0)) && t.autoN < AUTO_MAX;
+  const acts = [[auto ? "Reconectar ahora" : "Reconectar", () => reconnect(t), true]];
+  if (auto) acts.push(["No reintentar", () => { t.autoN = 0; t.card.fail(t.card.title, t.card.text, baseActions(t)); }, false]);
+  acts.push(["Cerrar pestaña", () => closeTab(t.id), false]);
+  t.card.fail(title, text, acts);
+  if (auto) {
+    t.autoN += 1;
+    t.card.retryIn(retryDelay(t.autoN), t.autoN, () => { if (tabs.has(t.id) && t.state === "closed") reconnect(t); });
+  }
+}
+function baseActions(t) {
+  return [["Reconectar", () => reconnect(t), true], ["Cerrar pestaña", () => closeTab(t.id), false]];
+}
+function cancelConnect(t) {
+  t.autoN = 0;
+  if (t.sid) api.cancel_session(t.sid);
+  setState(t, "closed");
+  t.term.write("\r\n\x1b[2mConexión cancelada. Enter para reintentar.\x1b[0m\r\n");
+  t.card.fail("Conexión cancelada", t.host ? hostSub(t.host) : t.title, baseActions(t));
+}
+
 async function reconnect(t) {
   if (!t.sid) return;
+  t.card.hide();
   if (t.ws) { t.ws.onclose = null; t.ws.close(); }
   setState(t, "connecting");
   t.term.write("\r\n");
