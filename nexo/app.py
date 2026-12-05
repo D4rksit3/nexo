@@ -1008,8 +1008,18 @@ class Window(Gtk.ApplicationWindow):
         img.set_pixel_size(14)
         lbl = Gtk.Label(label=text, ellipsize=Pango.EllipsizeMode.END, max_width_chars=24,
                         width_chars=min(len(text), 24))
+        spin = Gtk.Spinner()
+        spin.set_size_request(14, 14)
+        spin.set_no_show_all(True)
+        spin.set_tooltip_text("Conectando…")
+        dot = Gtk.Box(valign=Gtk.Align.CENTER)
+        dot.get_style_context().add_class("nx-tab-state")
+        dot.set_no_show_all(True)
+        dot.set_tooltip_text("Desconectado")
         box.pack_start(img, False, False, 0)
+        box.pack_start(spin, False, False, 0)
         box.pack_start(lbl, True, True, 0)
+        box.pack_start(dot, False, False, 0)
         if closable:
             b = Gtk.Button()
             b.add(I.ui_image("close", 10))
@@ -1031,6 +1041,7 @@ class Window(Gtk.ApplicationWindow):
         ev.connect("button-press-event", on_press)
         ev.show_all()
         ev.lbl = lbl
+        ev.img, ev.spin, ev.dot = img, spin, dot
         if page is not None:
             # arrastrar la pestaña: al borde de una terminal = dividir; sobre otra pestaña = reordenar
             ev.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [DRAG_TAB], Gdk.DragAction.MOVE)
@@ -1103,6 +1114,8 @@ class Window(Gtk.ApplicationWindow):
         self.app.tab_registry[page.uid] = page
         n = self.nb.append_page(page, lab)
         self.nb.set_current_page(n)
+        if hasattr(page, "alive"):
+            self.app.tab_state_changed(page)
         self._update_subtitle()
 
     def _focus_tab(self, page):
@@ -2219,8 +2232,15 @@ class NexoApp(Gtk.Application):
         page = getattr(page, "owner", None) or page
         lab = getattr(page, "tab_label", None)
         if lab:
+            busy = bool(getattr(page, "connecting", False))
             ctx = lab.lbl.get_style_context()
-            (ctx.remove_class if page.alive else ctx.add_class)("enlace-dead")
+            (ctx.remove_class if (page.alive or busy) else ctx.add_class)("enlace-dead")
+            if hasattr(lab, "spin"):
+                lab.img.set_visible(not busy)
+                lab.spin.set_visible(busy)
+                (lab.spin.start if busy else lab.spin.stop)()
+                remote = bool(getattr(page, "host", None))
+                lab.dot.set_visible(remote and not busy and not page.alive)
         self.win._update_subtitle()
 
 

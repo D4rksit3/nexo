@@ -76,6 +76,7 @@ UI = {
     "org": "building", "table": "table", "view": "eye", "collection": "collection", "database": "database",
     "key2": "key", "github": "github", "releases": "rocket-takeoff",
     "fullscreen": "arrows-fullscreen", "keyboard": "keyboard", "power": "power", "display": "pc-display",
+    "warning": "exclamation-triangle",
 }
 
 

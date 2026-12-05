@@ -376,4 +376,12 @@ paned > separator:hover { background-color: alpha(@acc, 0.45); }
 .nx-rdp-status { background-color: alpha(@head, 0.94); border: 1px solid @line; padding: 22px 28px; }
 .nx-rdp-title { font-size: 15px; font-weight: 600; }
 .nx-rdp-title.nx-rdp-error { color: #ef6b73; }
+.nx-conn-card { background-color: alpha(@head, 0.96); border: 1px solid @line; border-radius: 10px;
+                padding: 18px 26px; box-shadow: 0 8px 28px alpha(black, 0.45); }
+.nx-conn-card.error { border-color: alpha(#ef6b73, 0.55); }
+.nx-conn-title { font-size: 14px; font-weight: 600; }
+.nx-conn-card.error .nx-conn-title, .nx-conn-alert { color: #ef6b73; }
+.nx-conn-text { color: @dim; font-family: "JetBrains Mono", monospace; font-size: 12px; }
+.nx-conn-retry { color: @acc; font-size: 12px; }
+.nx-tab-state { min-width: 7px; min-height: 7px; border-radius: 99px; background-color: #ef6b73; }
 """

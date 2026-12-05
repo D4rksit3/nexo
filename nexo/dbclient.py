@@ -76,7 +76,8 @@ def _require(engine):
     try:
         return __import__(mod)
     except ImportError:
-        raise DBError(f"Falta el controlador de {ENGINES[engine][0]}. Instálalo con: sudo apt install {pkg}")
+        from .conn import install_hint
+        raise DBError(f"Falta el controlador de {ENGINES[engine][0]}. Instálalo con: {install_hint(pkg)}")
 
 
 def split_statements(text):

@@ -51,6 +51,7 @@ class RdpTab(Gtk.Box):
         self.engine = None
         self.tunnel = None
         self.alive = False
+        self.connecting = False
         self.closed = False
         self.surface = None
         self.scale, self.ox, self.oy = 1.0, 0, 0
@@ -264,6 +265,7 @@ class RdpTab(Gtk.Box):
         if self.closed:
             return False
         self.alive = True
+        self.connecting = False
         self.status.hide()
         self.app.tab_state_changed(self)
         self.da.grab_focus()
@@ -327,6 +329,9 @@ class RdpTab(Gtk.Box):
             self.reconnect(creds)
 
     def _set_status(self, title, text, busy=False, retry=False, creds=False, error=False):
+        self.connecting = busy
+        if getattr(self, "tab_label", None) is not None:
+            self.app.tab_state_changed(self)
         self.status_title.set_text(title)
         self.status_text.set_text(text)
         self.status_text.set_visible(bool(text))

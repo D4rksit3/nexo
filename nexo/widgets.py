@@ -193,3 +193,138 @@ class ThemeCard(Gtk.EventBox):
         cr.move_to(12, H - 12)
         cr.show_text(t["name"] + ("  (actual)" if self.selected else ""))
         return False
+
+
+class ConnCard(Gtk.Box):
+    """Tarjeta centrada sobre una sesión: «Conectando…» con spinner, o «Se perdió la
+    conexión» con botones. Va como overlay encima de la terminal / lista remota.
+
+    busy(title, text, cancel=cb)     → spinner + contador de segundos + «Cancelar»
+    fail(title, text, actions=[...]) → icono de alerta + botones (label, cb, principal)
+    hide()
+    """
+
+    def __init__(self):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10,
+                         halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        self.get_style_context().add_class("nx-conn-card")
+        self.set_no_show_all(True)
+        top = Gtk.Box(spacing=10, halign=Gtk.Align.CENTER)
+        self.spinner = Gtk.Spinner()
+        self.spinner.set_size_request(22, 22)
+        from . import icons as I
+        self.alert = I.ui_image("warning", 20)
+        self.alert.get_style_context().add_class("nx-conn-alert")
+        self.title = Gtk.Label(xalign=0)
+        self.title.get_style_context().add_class("nx-conn-title")
+        top.pack_start(self.spinner, False, False, 0)
+        top.pack_start(self.alert, False, False, 0)
+        top.pack_start(self.title, False, False, 0)
+        self.text = Gtk.Label(xalign=0.5, wrap=True, max_width_chars=64, selectable=True,
+                              justify=Gtk.Justification.CENTER)
+        self.text.get_style_context().add_class("nx-conn-text")
+        self.retry_lbl = Gtk.Label(xalign=0.5)
+        self.retry_lbl.get_style_context().add_class("nx-conn-retry")
+        self.btns = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+        for w in (top, self.text, self.retry_lbl, self.btns):
+            self.pack_start(w, False, False, 0)
+        for w in (top, self.title, self.text, self.btns):
+            w.show()
+        self._tick = None
+        self._retry = None
+        self._t0 = 0
+        self._base = ""
+        self.mode = None   # None | "busy" | "fail"
+
+    def _buttons(self, actions):
+        for c in self.btns.get_children():
+            c.destroy()
+        for label, cb, main in actions:
+            b = Gtk.Button(label=label)
+            b.set_focus_on_click(False)
+            if main:
+                b.get_style_context().add_class("suggested-action")
+            b.connect("clicked", lambda *_, f=cb: f())
+            self.btns.pack_start(b, False, False, 0)
+        self.btns.show_all()
+        self.btns.set_visible(bool(actions))
+
+    def _stop_tick(self):
+        from gi.repository import GLib
+        if self._tick:
+            GLib.source_remove(self._tick)
+            self._tick = None
+        if self._retry:
+            GLib.source_remove(self._retry)
+            self._retry = None
+        self.retry_lbl.hide()
+
+    def retry_in(self, seconds, attempt, cb):
+        """Cuenta regresiva bajo una tarjeta de fallo; al llegar a 0 llama a cb()."""
+        from gi.repository import GLib
+        if self._retry:
+            GLib.source_remove(self._retry)
+        left = [int(seconds)]
+
+        def paint():
+            self.retry_lbl.set_text(f"Reconectando en {left[0]} s…  (intento {attempt})")
+            self.retry_lbl.show()
+
+        def tick():
+            left[0] -= 1
+            if left[0] <= 0:
+                self._retry = None
+                cb()
+                return False
+            paint()
+            return True
+        paint()
+        self._retry = GLib.timeout_add(1000, tick)
+
+    @property
+    def retrying(self):
+        return self._retry is not None
+
+    def busy(self, title, text="", cancel=None):
+        from gi.repository import GLib
+        import time
+        self._stop_tick()
+        self.mode = "busy"
+        self.title.set_text(title)
+        self._base = text
+        self.text.set_text(text)
+        self.text.set_visible(bool(text))
+        self.get_style_context().remove_class("error")
+        self.alert.hide()
+        self.spinner.show()
+        self.spinner.start()
+        self._buttons([("Cancelar", cancel, False)] if cancel else [])
+        self._t0 = time.monotonic()
+
+        def tick():
+            s = int(time.monotonic() - self._t0)
+            if s >= 3:   # el contador solo aparece si tarda
+                self.text.set_text(f"{self._base}  ·  {s} s" if self._base else f"{s} s")
+                self.text.show()
+            return True
+        self._tick = GLib.timeout_add(1000, tick)
+        self.show()
+
+    def fail(self, title, text="", actions=()):
+        self._stop_tick()
+        self.mode = "fail"
+        self.title.set_text(title)
+        self.text.set_text(text)
+        self.text.set_visible(bool(text))
+        self.get_style_context().add_class("error")
+        self.spinner.stop()
+        self.spinner.hide()
+        self.alert.show()
+        self._buttons(list(actions))
+        self.show()
+
+    def hide(self):
+        self._stop_tick()
+        self.mode = None
+        self.spinner.stop()
+        super().hide()

@@ -35,6 +35,13 @@ def install_kind():
     if os.environ.get("WSL_DISTRO_NAME"):
         return "windows"
     if os.path.abspath(__file__).startswith("/usr/share/nexo/"):
+        # build-rpm.sh deja /usr/share/nexo/PACKAGE con «rpm»; el .deb no lo trae
+        try:
+            with open("/usr/share/nexo/PACKAGE") as f:
+                if f.read().strip() == "rpm":
+                    return "rpm"
+        except OSError:
+            pass
         return "deb"
     return "source"
 
@@ -143,6 +150,14 @@ def instructions(info):
         exe = assets.get(f"NexoSetup-{v}.exe")
         return ("Descarga el instalador de esta versión y ejecútalo. Tu bóveda se conserva.",
                 None, exe or info["url"])
+    if kind == "rpm":
+        rpm = assets.get(rpm_asset(v, assets) or "")
+        if rpm:
+            verb = "downgrade" if older else "install"
+            what = "esta versión anterior" if older else "el paquete nuevo"
+            return (f"Instala {what} con este comando. Tu bóveda se conserva.",
+                    f"sudo dnf {verb} -y {rpm}", info["url"])
+        return ("Descarga esta versión desde su página en GitHub.", None, info["url"])
     deb_name = deb_asset(v, assets)
     deb = assets.get(deb_name)
     if kind in ("deb", "source") and deb:
@@ -164,10 +179,33 @@ def deb_asset(v, assets):
     return f"nexo_{v}_{arch}.deb"
 
 
+def rpm_asset(v, assets):
+    """Nombre del .rpm de esa versión para esta Fedora (nexo-<v>-1.fc<N>.<arch>.rpm): va atado
+    a la versión de Python de la distro; si no hay uno para esta, el primero que exista."""
+    import platform
+    arch = platform.machine()
+    fc = ""
+    try:
+        with open("/etc/os-release") as f:
+            kv = dict(ln.rstrip("\n").split("=", 1) for ln in f if "=" in ln)
+        if kv.get("ID") == "fedora":
+            fc = f".fc{kv.get('VERSION_ID', '').strip(chr(34))}"
+    except OSError:
+        pass
+    exact = f"nexo-{v}-1{fc}.{arch}.rpm"
+    if exact in assets:
+        return exact
+    return next((n for n in assets if n.startswith(f"nexo-{v}-") and n.endswith(f".{arch}.rpm")), None)
+
+
 def downloads(info):
     """[(etiqueta, url)] de los archivos que sirven en este equipo, para descarga directa."""
     v, assets = info["version"], info.get("assets", {})
     kind = install_kind()
-    want = [(f"NexoSetup-{v}.exe", "Instalador .exe"), (f"nexo-windows-{v}.zip", ".zip")] if kind == "windows" \
-        else [(deb_asset(v, assets), "Paquete .deb")]
+    if kind == "windows":
+        want = [(f"NexoSetup-{v}.exe", "Instalador .exe"), (f"nexo-windows-{v}.zip", ".zip")]
+    elif kind == "rpm":
+        want = [(rpm_asset(v, assets) or "", "Paquete .rpm")]
+    else:
+        want = [(deb_asset(v, assets), "Paquete .deb")]
     return [(lbl, assets[name]) for name, lbl in want if name in assets]

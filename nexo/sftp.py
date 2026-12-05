@@ -48,6 +48,25 @@ def _sha(path):
     return h.hexdigest()
 
 
+def friendly_error(e, host):
+    """Mensaje claro para los errores típicos de paramiko/socket al conectar."""
+    import socket
+    name = type(e).__name__
+    port = int(host.get("port") or 22)
+    text = str(e)
+    if name == "NoValidConnectionsError" or "Unable to connect to port" in text:
+        return f"{host.get('host')} rechazó la conexión en el puerto {port} (¿servicio SSH caído o puerto cerrado?)"
+    if isinstance(e, socket.gaierror):
+        return f"No se encuentra el host «{host.get('host')}» (DNS)"
+    if isinstance(e, (socket.timeout, TimeoutError)) or "timed out" in text.lower():
+        return f"{host.get('host')}:{port} no respondió a tiempo (¿VPN o firewall?)"
+    if name == "AuthenticationException" or "Authentication failed" in text:
+        return "El servidor rechazó la autenticación (usuario, llave o contraseña)"
+    if isinstance(e, OSError) and e.strerror:
+        return e.strerror
+    return text or name
+
+
 class SftpTab(Gtk.Box):
     def __init__(self, app, host):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
@@ -127,10 +146,22 @@ class SftpTab(Gtk.Box):
         self.local = LocalPane(app, conn.REAL_HOME, on_send=self._send_from_local,
                                on_receive=self._receive_to_local)
 
+        # tarjeta «Conectando…» / «Se perdió la conexión» sobre el lado del servidor
+        from .widgets import ConnCard
+        self.remote_box = remote
+        self.card = ConnCard()
+        rov = Gtk.Overlay()
+        rov.add(remote)
+        rov.add_overlay(self.card)
+        self.connecting = False
+        self._gen = 0
+        self._auto_n = 0
+        self.home = None
+
         paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         paned.get_style_context().add_class("nx-files-split")
         paned.pack1(self.local, True, False)
-        paned.pack2(remote, True, False)
+        paned.pack2(rov, True, False)
         paned.connect("size-allocate", self._half_once)
         self._split_done = False
         self.pack_start(paned, True, True, 0)
@@ -155,9 +186,9 @@ class SftpTab(Gtk.Box):
         self.pack_start(st, False, False, 0)
 
         self.show_all()
-        self.set_status(f"Conectando a {conn.label(host)}…")
         threading.Thread(target=self._worker, daemon=True).start()
-        self.submit(self._connect, self._connected)
+        self._start_connect()
+        self._watch = GLib.timeout_add_seconds(5, self._watchdog)
 
     def _half_once(self, paned, alloc):
         if not self._split_done and alloc.width > 100:
@@ -191,6 +222,9 @@ class SftpTab(Gtk.Box):
                 return False
             msg = (err.strerror if isinstance(err, OSError) and err.errno and err.strerror else str(err)) \
                 or type(err).__name__
+            if self.alive and not self._transport_ok():
+                self._lost(msg)
+                return False
             self.set_status(f"✖ {msg}")
             self.app.toast(f"SFTP {self.host['name']}: {msg}", error=True)
         elif done:
@@ -202,15 +236,137 @@ class SftpTab(Gtk.Box):
 
     def _connect(self):
         self.client = conn.paramiko_client(self.app.vault, self.host)
+        try:
+            self.client.get_transport().set_keepalive(20)   # detecta antes un enlace caído
+        except Exception:  # noqa: BLE001
+            pass
         self.sftp = self.client.open_sftp()
         return self.sftp.normalize(".")
+
+    # --- conexión, pérdida y reconexión ------------------------------------
+    def _start_connect(self):
+        self._gen += 1
+        gen = self._gen
+        self.connecting = True
+        self.alive = False
+        self.remote_box.set_sensitive(False)
+        self.card.busy(f"Conectando a {self.host['name']}", conn.label(self.host),
+                       cancel=self._cancel_connect)
+        self.set_status(f"Conectando a {conn.label(self.host)}…")
+        self.app.tab_state_changed(self)
+
+        def job():
+            self._drop_client()
+            try:
+                home = self._connect()
+                if self.closed:
+                    self._drop_client()
+                return gen, home, None
+            except Exception as e:  # noqa: BLE001
+                return gen, None, e
+        self.submit(job, self._connect_done)
+
+    def _connect_done(self, res):
+        gen, home, err = res
+        if gen != self._gen:          # cancelada o reemplazada por otra
+            if self.closed:
+                threading.Thread(target=self._drop_client, daemon=True).start()
+            return
+        self.connecting = False
+        if err is not None:
+            msg = friendly_error(err, self.host)
+            self.set_status(f"✖ {msg}")
+            self.card.fail("No se pudo conectar", msg, self._fail_actions(auto=bool(self._auto_n)))
+            self._maybe_auto()
+            self.app.tab_state_changed(self)
+            return
+        self._auto_n = 0
+        self._connected(home)
 
     def _connected(self, home):
         self.alive = True
         self.home = home
+        self.card.hide()
+        self.remote_box.set_sensitive(True)
         self.app.tab_state_changed(self)
-        self.navigate(home)
+        self.navigate(self.cwd or home)
         self.view.grab_focus()
+
+    def _cancel_connect(self):
+        self._gen += 1
+        self._auto_n = 0
+        self.connecting = False
+        self.set_status("Conexión cancelada")
+        self.card.fail("Conexión cancelada", conn.label(self.host), self._fail_actions())
+        self.app.tab_state_changed(self)
+
+    def _fail_actions(self, auto=False):
+        acts = [("Reconectar ahora" if auto else "Reconectar", self.reconnect, True)]
+        if auto:
+            acts.append(("No reintentar", self._stop_auto, False))
+        acts.append(("Cerrar pestaña", lambda: self.app.close_tab(self), False))
+        return acts
+
+    def _maybe_auto(self):
+        """Reintenta solo tras una caída (no si nunca conectó), con espera creciente."""
+        if (self._auto_n and self._auto_n <= 10 and not self.closed
+                and self.app.settings.get("auto_reconnect", True)):
+            self.card.retry_in(min(60, 3 * 2 ** (self._auto_n - 1)), self._auto_n, self._auto_retry)
+            self._auto_n += 1
+
+    def _auto_retry(self):
+        if not self.closed and not self.alive:
+            self._start_connect()
+
+    def _stop_auto(self):
+        self._auto_n = 0
+        self.card.fail(self.card.title.get_text(), self.card.text.get_text(), self._fail_actions())
+
+    def _transport_ok(self):
+        try:
+            t = self.client.get_transport() if self.client else None
+            return bool(t and t.is_active())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _watchdog(self):
+        if self.closed:
+            return False
+        if self.alive and not self.busy and not self._transport_ok():
+            self._lost("El servidor dejó de responder o cerró la conexión.")
+        return True
+
+    def _lost(self, msg):
+        if not self.alive:
+            return
+        self.alive = False
+        self.busy = 0
+        self.progress.hide()
+        self.b_cancel.hide()
+        self.remote_box.set_sensitive(False)
+        self.set_status(f"✖ Conexión perdida: {msg}")
+        auto = self.app.settings.get("auto_reconnect", True)
+        self._auto_n = 1 if auto else 0
+        self.card.fail("Se perdió la conexión", msg, self._fail_actions(auto=auto))
+        self._maybe_auto()
+        self.app.tab_state_changed(self)
+
+    def _drop_client(self):
+        """Cierra el cliente anterior (en el hilo de trabajo: puede tardar)."""
+        old, self.client, self.sftp = self.client, None, None
+        if old is None:
+            return
+        try:
+            jump = getattr(old, "_nexo_jump", None)
+            old.close()
+            if jump:
+                jump.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def reconnect(self):
+        if not self.closed:
+            self._start_connect()
 
     # --- navegación ------------------------------------------------------
     def set_status(self, text):
@@ -815,6 +971,11 @@ class SftpTab(Gtk.Box):
 
     def close(self):
         self.closed = True
+        self._gen += 1
+        self.card.hide()
+        if getattr(self, "_watch", None):
+            GLib.source_remove(self._watch)
+            self._watch = None
         self.cancel.set()
         self.local.close()
         for rec in self.editing.values():

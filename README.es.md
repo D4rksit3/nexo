@@ -19,6 +19,10 @@
   <a href="https://apps.microsoft.com/detail/9pdvlkh7q281?mode=direct">
     <img alt="Obtener en Microsoft Store" src="https://get.microsoft.com/images/es%20dark.svg" height="56">
   </a>
+  &nbsp;
+  <a href="https://apps.truenas.com/catalog/nexo-server_community/">
+    <img alt="Nexo Server en TrueNAS Apps" src="docs/img/badges/truenas-catalog-es.svg" height="56">
+  </a>
 </p>
 
 <p align="center">
@@ -129,6 +133,19 @@ Nexo tiene dos piezas que puedes usar juntas o por separado:
    ```bash
    sudo apt install ./nexo_*_amd64.deb
    ```
+
+**Opción A2: Fedora (`.rpm`)**
+
+Desde **[Releases](https://github.com/D4rksit3/nexo/releases/latest)** descarga `nexo-<versión>-1.fc<N>.x86_64.rpm`
+e instálalo (dnf baja las dependencias, incluidos FreeRDP y sshpass):
+
+```bash
+sudo dnf install ./nexo-*.x86_64.rpm
+```
+
+El paquete se arma para una versión concreta de Fedora (por ahora Fedora 45: el `fc<N>` del nombre),
+porque el motor RDP va compilado para el Python de esa versión. Para generarlo para otra:
+`FEDORA=44 ./packaging/build-rpm.sh` (necesita Docker).
 
 **Opción B: generar el paquete desde el código**
 
@@ -258,6 +275,7 @@ según cómo lo instalaste:
 
 - **Snap:** cierra Nexo y vuelve a abrirlo, o ejecuta `sudo snap refresh nexo`.
 - **`.deb`:** trae el comando para copiar y pegar.
+- **`.rpm`:** trae el comando `sudo dnf install …` con el paquete nuevo.
 - **Windows:** trae el enlace al instalador nuevo.
 
 **Panel «Versiones»** (el cohete al pie de la barra lateral; se ilumina cuando hay algo nuevo): lista
@@ -266,7 +284,7 @@ todas las versiones publicadas en GitHub con su fecha y novedades, y marca cuál
 - **Nueva:** botón **Actualizar** con el comando para tu tipo de instalación.
 - **Anterior:** **Volver a esta**, por si una versión te da problemas (en `.deb` usa `--allow-downgrades`;
   en snap, `sudo snap revert nexo`).
-- Si instalaste desde GitHub, cada versión trae su **descarga directa** (`.deb`, o `.exe`/`.zip` en Windows).
+- Si instalaste desde GitHub, cada versión trae su **descarga directa** (`.deb`, `.rpm`, o `.exe`/`.zip` en Windows).
 
 La consulta es una petición anónima a la API pública de GitHub; no envía nada de tu bóveda ni de tu
 equipo. Se desactiva en **Ajustes → Avisarme de actualizaciones**, y **Ajustes → Buscar
@@ -292,9 +310,15 @@ mkdir nexo-server && cd nexo-server
 curl -fsSLO https://raw.githubusercontent.com/D4rksit3/nexo/main/server/docker-compose.yml
 ```
 
-> **TrueNAS SCALE:** *Apps → Discover Apps → Custom App → Install via YAML*, pega ese mismo archivo y
-> cambia el volumen por un dataset (`/mnt/<pool>/apps/nexo-server:/data`). Funciona con el usuario
-> `568` de TrueNAS: el contenedor solo necesita poder escribir en `/data`.
+> **TrueNAS SCALE:** Nexo Server está en el catálogo oficial de apps de la comunidad. Ve a
+> *Apps → Discover Apps*, busca **Nexo Server** e instálala ([ficha del catálogo](https://apps.truenas.com/catalog/nexo-server_community/)). Ahí no
+> necesitas este archivo compose.
+>
+> <a href="https://apps.truenas.com/catalog/nexo-server_community/"><img alt="Nexo Server en TrueNAS Apps" src="docs/img/badges/truenas-catalog-es.svg" height="44"></a>
+>
+> Si prefieres montarla como app personalizada, usa *Custom App → Install via YAML*, pega ese mismo
+> archivo y cambia el volumen por un dataset (`/mnt/<pool>/apps/nexo-server:/data`). Funciona con el
+> usuario `568` de TrueNAS: el contenedor solo necesita poder escribir en `/data`.
 
 ### Paso 3 — Configurar
 

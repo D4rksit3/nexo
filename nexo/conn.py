@@ -1,6 +1,7 @@
 """Armado de conexiones: ssh (terminal y túneles), SFTP con paramiko y RDP."""
 import ipaddress
 import os
+import re
 import shlex
 import shutil
 import socket
@@ -108,10 +109,16 @@ class Builder:
         inner += [f"{jump['user']}@{jump['host']}" if jump.get("user") else jump["host"]]
         if by_password and jump.get("password"):
             if not SSHPASS:
-                raise ConnError("Para un salto con contraseña instala sshpass: sudo apt install sshpass")
+                raise ConnError("Para un salto con contraseña instala sshpass: " + install_hint("sshpass"))
             var = f"NEXO_JP{depth}"
             env[var] = jump["password"]
-            inner = [SSHPASS, f"-e{var}", "-P", "assword"] + inner
+            if sshpass_named_env():
+                inner = [SSHPASS, f"-e{var}", "-P", "assword"] + inner
+            else:
+                # sshpass < 1.10 (Fedora trae 1.09) solo lee $SSHPASS: una shell la copia desde
+                # la variable de este salto; la contraseña sigue sin pasar por argv ni por disco.
+                inner = ["/bin/sh", "-c", f'SSHPASS="${var}" exec "$0" -e -P assword "$@"',
+                         SSHPASS] + inner
         # sin contraseña guardada: el ssh del salto la pedirá en la terminal
         return ["-o", "ProxyCommand=" + shlex.join(inner)]
 
@@ -126,7 +133,7 @@ class Builder:
             argv += [remote]
         if host.get("auth") == "org":
             if not SSHPASS:
-                raise ConnError("Para entrar por una organización instala sshpass: sudo apt install sshpass")
+                raise ConnError("Para entrar por una organización instala sshpass: " + install_hint("sshpass"))
             argv = [SSHPASS, "-e", "-P", "assword"] + argv
             env["SSHPASS"] = self.org_token(host)
         elif host.get("auth") == "password":
@@ -340,6 +347,54 @@ def rdp_binary():
     return None
 
 
+_SSHPASS_NAMED = []
+
+
+def sshpass_named_env():
+    """sshpass >= 1.10 acepta -e<VARIABLE>; las anteriores solo -e (lee $SSHPASS)."""
+    if not _SSHPASS_NAMED:
+        ok = False
+        try:
+            out = subprocess.run([SSHPASS, "-V"], capture_output=True, timeout=5).stdout.decode(errors="replace")
+            m = re.search(r"sshpass (\d+)\.(\d+)", out)
+            ok = bool(m and (int(m.group(1)), int(m.group(2))) >= (1, 10))
+        except (OSError, subprocess.SubprocessError, TypeError):
+            pass
+        _SSHPASS_NAMED.append(ok)
+    return _SSHPASS_NAMED[0]
+
+
+_FREERDP3 = {}
+
+
+def is_freerdp3(binary):
+    """FreeRDP 3 (acepta /args-from:stdin). Debian lo llama xfreerdp3; Fedora y Arch, xfreerdp."""
+    if not binary:
+        return False
+    if "freerdp3" in os.path.basename(binary):
+        return True
+    if binary not in _FREERDP3:
+        try:
+            out = subprocess.run([binary, "--version"], capture_output=True, timeout=10,
+                                 env={**os.environ, "DISPLAY": ""}).stdout.decode(errors="replace")
+        except (OSError, subprocess.SubprocessError):
+            out = ""
+        m = re.search(r"version\s+(\d+)\.", out)
+        _FREERDP3[binary] = bool(m and int(m.group(1)) >= 3)
+    return _FREERDP3[binary]
+
+
+def install_hint(deb, rpm=None):
+    """Comando para instalar un paquete con el gestor de esta distro."""
+    if shutil.which("dnf"):
+        return f"sudo dnf install {rpm or deb}"
+    if shutil.which("zypper"):
+        return f"sudo zypper install {rpm or deb}"
+    if shutil.which("pacman") and not shutil.which("apt"):
+        return f"sudo pacman -S {rpm or deb}"
+    return f"sudo apt install {deb}"
+
+
 _RG_SUPPORT = {}
 
 
@@ -380,9 +435,10 @@ def remote_guard_problem(host=None):
         except ValueError:
             pass
     binary = rdp_binary()
-    if not binary or "freerdp3" not in os.path.basename(binary):
+    if not is_freerdp3(binary):
         snap = " La versión snap no lo incluye: usa el paquete .deb." if os.environ.get("SNAP") else ""
-        return ("Remote Credential Guard necesita FreeRDP 3: sudo apt install freerdp3-x11." + snap)
+        return ("Remote Credential Guard necesita FreeRDP 3: " + install_hint("freerdp3-x11", "freerdp")
+                + "." + snap)
     if binary not in _RG_SUPPORT:
         try:
             out = subprocess.run([binary, "/help"], capture_output=True, timeout=10).stdout.decode(errors="replace")
@@ -390,11 +446,11 @@ def remote_guard_problem(host=None):
             out = ""
         _RG_SUPPORT[binary] = "remoteGuard" in out
     if not _RG_SUPPORT[binary]:
-        return "Tu versión de FreeRDP no trae Remote Credential Guard (+remoteGuard). Actualiza freerdp3-x11."
+        return "Tu versión de FreeRDP no trae Remote Credential Guard (+remoteGuard). Actualiza FreeRDP."
     klist = shutil.which("klist")
     if klist is None:
         return ("Remote Credential Guard usa Kerberos y este equipo no tiene las herramientas: "
-                "sudo apt install krb5-user y luego kinit usuario@DOMINIO.LOCAL.")
+                + install_hint("krb5-user", "krb5-workstation") + " y luego kinit usuario@DOMINIO.LOCAL.")
     try:
         ok = subprocess.run([klist, "-s"], timeout=10).returncode == 0
     except (OSError, subprocess.SubprocessError):
@@ -495,7 +551,7 @@ class RdpSession:
     def start(self):
         binary = rdp_binary()
         if not binary:
-            raise ConnError("No hay cliente FreeRDP. Instala: sudo apt install freerdp3-x11")
+            raise ConnError("No hay cliente FreeRDP. Instala: " + install_hint("freerdp3-x11", "freerdp"))
         threading.Thread(target=self._run, args=(binary,), daemon=True).start()
 
     def _run(self, binary):
@@ -542,7 +598,7 @@ class RdpSession:
             if o.get("share_home"):
                 args.append(f"/drive:home,{REAL_HOME}")
 
-            if "freerdp3" in os.path.basename(binary):
+            if is_freerdp3(binary):
                 # Los argumentos (incluida la contraseña) van por stdin: no quedan en `ps`.
                 self.proc = subprocess.Popen(
                     [binary, "/args-from:stdin"], stdin=subprocess.PIPE,

@@ -54,6 +54,10 @@ class TerminalPane(Gtk.Overlay):
         self.pid = None
         self.alive = False
         self._respawn = False
+        self.connecting = False
+        self._cancelled = False
+        self._ok_at = None      # cuándo llegó la primera salida del servidor
+        self._auto_n = 0        # intentos de reconexión automática seguidos
         self._eof_at = 0.0      # última vez que se tecleó Ctrl+D (para cerrar al salir)
         self._zone = None
         self._drop_zone = None
@@ -126,6 +130,7 @@ class TerminalPane(Gtk.Overlay):
         self.apply_theme(app.theme)
         self._apply_font()
         self.term.connect("child-exited", self._on_exit)
+        self.term.connect("contents-changed", self._on_output)
         self.term.connect("key-press-event", self._on_key)
         self.term.connect("button-press-event", self._on_button)
         self.term.add_events(Gdk.EventMask.SCROLL_MASK | Gdk.EventMask.SMOOTH_SCROLL_MASK)
@@ -148,6 +153,11 @@ class TerminalPane(Gtk.Overlay):
         self.indicator.set_no_show_all(True)
         self.add_overlay(self.indicator)
         self.set_overlay_pass_through(self.indicator, True)
+
+        # tarjeta «Conectando…» / «Se perdió la conexión»
+        from .widgets import ConnCard
+        self.card = ConnCard()
+        self.add_overlay(self.card)
 
         self.drag_dest_set(0, [DRAG_HOST, DRAG_PANE, DRAG_TAB, DRAG_URI], Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
         self.connect("drag-motion", self._drag_motion)
@@ -314,16 +324,112 @@ class TerminalPane(Gtk.Overlay):
             return
         env = {**os.environ, "TERM": "xterm-256color", "COLORTERM": "truecolor", **env_extra}
         envv = [f"{k}={v}" for k, v in env.items()]
+        self._cancelled = False
+        self._ok_at = None
+        self._text_row = self.term.get_cursor_position()[1]
         if self.host:
-            self.term.feed(f"\x1b[2mConectando a {self.title}…\x1b[0m\r\n".encode())
+            self.connecting = True
+            self.card.busy(f"Conectando a {self.title}", self._target_text(), cancel=self._cancel_connect)
+            self.app.tab_state_changed(self)
         self.term.spawn_async(
             Vte.PtyFlags.DEFAULT, os.path.expanduser("~"), argv, envv,
             GLib.SpawnFlags.DEFAULT, None, None, -1, None, self._spawned,
         )
 
+    def _target_text(self):
+        h = self.host or {}
+        user = h.get("user") or ""
+        port = int(h.get("port") or 22)
+        txt = (f"{user}@" if user else "") + str(h.get("host") or "") + (f":{port}" if port != 22 else "")
+        if h.get("jump"):
+            j = self.app.vault.host(h["jump"]) if self.app.vault.unlocked else None
+            txt += f"  vía {j['name']}" if j else "  vía salto"
+        return txt
+
+    def _on_output(self, term):
+        # La conexión se da por hecha cuando el servidor escribe algo (banner, prompt,
+        # pregunta de llave o de contraseña). Tras un reset el cursor queda en (0, 0).
+        if not self.connecting or not self.alive:
+            return
+        col, row = self.term.get_cursor_position()
+        if col == 0 and row == 0:
+            return
+        self.connecting = False
+        self._ok_at = time.monotonic()
+        self.card.hide()
+        self.app.tab_state_changed(self)
+
+    def _cancel_connect(self):
+        self._cancelled = True
+        if self.alive:
+            self.kill()
+        else:
+            self._show_failure(None)
+
+    def _text_since(self, row):
+        end = self.term.get_cursor_position()[1]
+        try:
+            try:
+                txt = self.term.get_text_range_format(Vte.Format.TEXT, row, 0, end, -1)
+            except (AttributeError, TypeError):
+                txt = self.term.get_text_range(row, 0, end, -1, None, None)
+            if isinstance(txt, tuple):
+                txt = txt[0]
+            return txt or ""
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _last_lines(self, n=3):
+        # solo lo escrito desde el último intento (el historial anterior se conserva)
+        txt = self._text_since(getattr(self, "_text_row", 0))
+        lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
+        lines = [ln for ln in lines if not ln.startswith(("■ ", "Warning: Permanently added"))]
+        return "\n".join(lines[-n:])
+
+    def _show_failure(self, code):
+        was_up = self._ok_at is not None and time.monotonic() - self._ok_at > 8
+        if was_up:
+            self._auto_n = 0      # la sesión había funcionado: la cuenta de intentos vuelve a empezar
+        self.connecting = False
+        if self._cancelled:
+            title, text = "Conexión cancelada", self._target_text()
+        elif was_up:
+            title = "Se perdió la conexión"
+            text = self._last_lines(2) or self._target_text()
+        else:
+            title = "No se pudo conectar"
+            text = self._last_lines(3) or (f"ssh terminó con código {code}" if code is not None else "")
+        # Reconexión automática: solo si la sesión ya había funcionado (corte de red, VPN,
+        # reinicio del servidor), con espera creciente 3, 6, 12, 24, 48, 60 s… hasta 10 intentos.
+        auto = (not self._cancelled and self.app.settings.get("auto_reconnect", True)
+                and (was_up or self._auto_n) and self._auto_n < 10)
+        actions = [("Reconectar ahora" if auto else "Reconectar", self.reconnect, True)]
+        if auto:
+            actions.append(("No reintentar", self._stop_auto, False))
+        actions.append(("Cerrar panel", self._close_self, False))
+        self.card.fail(title, text, actions)
+        if auto:
+            self._auto_n += 1
+            self.card.retry_in(min(60, 3 * 2 ** (self._auto_n - 1)), self._auto_n, self._auto_retry)
+        self.app.tab_state_changed(self)
+
+    def _auto_retry(self):
+        if not self.alive and self.app.pane_registry.get(self.uid) is self:
+            self.term.reset(True, False)
+            self.card.hide()
+            self.spawn()
+
+    def _stop_auto(self):
+        self._auto_n = 0
+        self.card.fail(self.card.title.get_text(), self.card.text.get_text(),
+                       [("Reconectar", self.reconnect, True), ("Cerrar panel", self._close_self, False)])
+
     def _spawned(self, term, pid, error, *data):
         if error:
+            self.connecting = False
+            self.card.hide()
             self.term.feed(f"\r\n\x1b[31m✖ No se pudo iniciar: {error.message}\x1b[0m\r\n".encode())
+            self.app.tab_state_changed(self)
             return
         self.pid = pid
         self.alive = True
@@ -342,10 +448,14 @@ class TerminalPane(Gtk.Overlay):
         code = os.waitstatus_to_exitcode(status) if status >= 0 else status
         # Como cualquier terminal: si la sesión terminó por Ctrl+D / exit, se cierra el panel.
         # 255 es un error de ssh (conexión caída): ahí se deja el aviso para reconectar.
-        if code == 0 or (code != 255 and time.monotonic() - self._eof_at < 5):
+        if not self._cancelled and (code == 0 or (code != 255 and time.monotonic() - self._eof_at < 5)):
+            self.connecting = False
+            self.card.hide()
             GLib.idle_add(self._close_self)
             return
         msg = "sesión cerrada" if code == 0 else f"conexión terminada (código {code})"
+        if self.host:
+            self._show_failure(code)
         self.term.feed(
             f"\r\n\x1b[33m■ {msg}.\x1b[0m \x1b[2mEnter para reconectar · Ctrl+Shift+W para cerrar\x1b[0m\r\n".encode()
         )
@@ -357,12 +467,14 @@ class TerminalPane(Gtk.Overlay):
         return False
 
     def reconnect(self):
+        self.card.hide()      # también corta la cuenta regresiva
         if self.alive:
             self._respawn = True
             self.kill()
         else:
             self.term.reset(True, False)
             self.spawn()
+        self.term.grab_focus()
 
     def _sync_sftp_btn(self):
         self.h_sftp.set_visible(bool(self.host) and self.host.get("protocol", "ssh") == "ssh")
@@ -397,6 +509,7 @@ class TerminalPane(Gtk.Overlay):
                 pass
 
     def close(self):
+        self.card.hide()
         self.kill()
         self.app.pane_registry.pop(self.uid, None)
 
@@ -409,8 +522,10 @@ class TerminalPane(Gtk.Overlay):
         ctrl_shift = Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK
         key = Gdk.keyval_to_lower(ev.keyval)
         if not self.alive and ev.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not self._respawn:
-            self.term.reset(True, False)
-            self.spawn()
+            self.reconnect()
+            return True
+        if self.connecting and ev.keyval == Gdk.KEY_Escape and self.card.mode == "busy":
+            self._cancel_connect()
             return True
         if mods == Gdk.ModifierType.CONTROL_MASK and key == Gdk.KEY_d:
             if not self.alive and not self._respawn:
@@ -614,6 +729,10 @@ class SplitTab(Gtk.Box):
     @property
     def alive(self):
         return any(p.alive for p in self.panes)
+
+    @property
+    def connecting(self):
+        return any(p.connecting for p in self.panes)
 
     @property
     def host(self):
